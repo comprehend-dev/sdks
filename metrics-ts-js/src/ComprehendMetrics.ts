@@ -1,3 +1,7 @@
+import {AggregationTemporalityPreference, OTLPMetricExporter} from "@opentelemetry/exporter-metrics-otlp-http";
+import {getMetricsServer} from "./server";
+import {MeterProvider, PeriodicExportingMetricReader} from "@opentelemetry/sdk-metrics";
+
 /**
  * The name of the comprehend.dev document that the metric is associated with.
  */
@@ -29,12 +33,51 @@ export type CollectionStopper = () => void;
  * {@code comprehendMetrics} function.
  */
 export class ComprehendMetrics {
-    private organization: string
-    private key?: string
+    private readonly organization: string;
+    private key?: string;
+    private defaultExportInterval = 1000;
+    private exporter?: OTLPMetricExporter;
+    private providers = new Map<number, MeterProvider>();
 
     constructor(organization: string, key?: string) {
         this.organization = organization;
         this.key = key;
+    }
+
+    private getExporter(): OTLPMetricExporter | undefined {
+        if (!this.exporter) {
+            if (this.key) {
+                this.exporter = new OTLPMetricExporter({
+                    url: `${getMetricsServer()}/${encodeURIComponent(this.organization)}/metrics`,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${this.key}`
+                    },
+                    temporalityPreference: AggregationTemporalityPreference.DELTA
+                });
+            }
+            else {
+                console.warn("comprehend.dev metrics ingestion key not set");
+            }
+        }
+        return this.exporter;
+    }
+
+    private getProvider(interval = this.defaultExportInterval): MeterProvider | undefined {
+        let provider = this.providers.get(interval);
+        if (!provider) {
+            let exporter = this.getExporter();
+            if (exporter) {
+                provider = new MeterProvider({
+                    readers: [new PeriodicExportingMetricReader({
+                        exporter: exporter,
+                        exportIntervalMillis: interval,
+                    })]
+                });
+                this.providers.set(interval, provider);
+            }
+        }
+        return provider;
     }
 
     /**
