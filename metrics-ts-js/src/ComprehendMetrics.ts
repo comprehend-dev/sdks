@@ -1,6 +1,7 @@
+import {Meter, Counter, Histogram, ObservableGauge, ObservableCallback} from "@opentelemetry/api";
 import {AggregationTemporalityPreference, OTLPMetricExporter} from "@opentelemetry/exporter-metrics-otlp-http";
-import {getMetricsServer} from "./server";
 import {MeterProvider, PeriodicExportingMetricReader} from "@opentelemetry/sdk-metrics";
+import {getMetricsServer} from "./server";
 
 /**
  * The name of the comprehend.dev document that the metric is associated with.
@@ -28,6 +29,18 @@ export type Facets = { [facetName: string]: string };
  */
 export type CollectionStopper = () => void;
 
+interface ProviderWithMeters {
+    provider: MeterProvider,
+    meters: Map<DocumentName, MeterWithInstruments>
+}
+
+interface MeterWithInstruments {
+    meter: Meter,
+    counters: Map<ElementPath, Counter>
+    histograms: Map<ElementPath, Histogram>
+    timeSeries: Map<ElementPath, ObservableGauge>
+}
+
 /**
  * Coordinates metrics ingestion to comprehend.dev. Do not create this directly, but instead call the
  * {@code comprehendMetrics} function.
@@ -37,7 +50,7 @@ export class ComprehendMetrics {
     private key?: string;
     private defaultExportInterval = 1000;
     private exporter?: OTLPMetricExporter;
-    private providers = new Map<number, MeterProvider>();
+    private providersAndMeters = new Map<number, ProviderWithMeters>();
 
     constructor(organization: string, key?: string) {
         this.organization = organization;
@@ -63,21 +76,39 @@ export class ComprehendMetrics {
         return this.exporter;
     }
 
-    private getProvider(interval = this.defaultExportInterval): MeterProvider | undefined {
-        let provider = this.providers.get(interval);
-        if (!provider) {
+    private getMeterWithInstruments(document: DocumentName, interval = this.defaultExportInterval): MeterWithInstruments | undefined {
+        // Ensure we have a provider for the desired interval.
+        let forInterval = this.providersAndMeters.get(interval);
+        if (!forInterval) {
             let exporter = this.getExporter();
-            if (exporter) {
-                provider = new MeterProvider({
-                    readers: [new PeriodicExportingMetricReader({
-                        exporter: exporter,
-                        exportIntervalMillis: interval,
-                    })]
-                });
-                this.providers.set(interval, provider);
-            }
+            if (!exporter)
+                return undefined;
+            let provider = new MeterProvider({
+                readers: [new PeriodicExportingMetricReader({
+                    exporter: exporter,
+                    exportIntervalMillis: interval,
+                })]
+            });
+            forInterval = {
+                provider,
+                meters: new Map()
+            };
+            this.providersAndMeters.set(interval, forInterval);
         }
-        return provider;
+
+        // Ensure we have a meter for the specified document.
+        let meterWithInstruments = forInterval.meters.get(document);
+        if (!meterWithInstruments) {
+            let meter = forInterval.provider.getMeter(`comprehend://${encodeURIComponent(this.organization)}/${encodeURIComponent(document)}`);
+            meterWithInstruments = {
+                meter,
+                counters: new Map(),
+                histograms: new Map(),
+                timeSeries: new Map()
+            };
+            forInterval.meters.set(document, meterWithInstruments);
+        }
+        return meterWithInstruments;
     }
 
     /**
@@ -116,7 +147,17 @@ export class ComprehendMetrics {
         }
         facets ||= {};
 
-        // TODO
+        // Use existing counter if any, otherwise create it.
+        let { document, element } = parseMetric(metric);
+        let meterWithInstruments = this.getMeterWithInstruments(document);
+        if (!meterWithInstruments)
+            return;
+        let counter = meterWithInstruments.counters.get(element);
+        if (!counter) {
+            counter = meterWithInstruments.meter.createCounter(element);
+            meterWithInstruments.counters.set(element, counter);
+        }
+        counter.add(occurrences, facets);
     }
 
     /**
@@ -126,7 +167,24 @@ export class ComprehendMetrics {
      * @param facets Facet values for the metric
      */
     histogram(metric: MetricName, value: number | number[], facets?: Facets) {
-        // TODO
+        // Use existing histogram if any, otherwise create it.
+        let { document, element } = parseMetric(metric);
+        let meterWithInstruments = this.getMeterWithInstruments(document);
+        if (!meterWithInstruments)
+            return;
+        let histogram = meterWithInstruments.histograms.get(element);
+        if (!histogram) {
+            histogram = meterWithInstruments.meter.createHistogram(element);
+            meterWithInstruments.histograms.set(element, histogram);
+        }
+        if (Array.isArray(value)) {
+            for (let singleValue of value) {
+                histogram.record(singleValue, facets);
+            }
+        }
+        else {
+            histogram.record(value, facets);
+        }
     }
 
     /**
@@ -136,7 +194,15 @@ export class ComprehendMetrics {
      * @param facets Facet values for the metric
      */
     timeSeries(metric: MetricName, value: number, facets?: Facets) {
-        // TODO
+        // There's not a way to just ingest a value, so subscribe a one-off reporter.
+        const observable = this.observableForTimeSeries(metric);
+        if (observable) {
+            const reporter: ObservableCallback = o => {
+                o.observe(value, facets);
+                observable.removeCallback(reporter);
+            }
+            observable.addCallback(reporter);
+        }
     }
 
     /**
@@ -149,7 +215,41 @@ export class ComprehendMetrics {
      */
     startTimeSeriesCollector(metric: MetricName, intervalMillis: number, collector: () => number | Promise<number>,
                              facets?: Facets): CollectionStopper {
-        // TODO
-        return () => {};
+        const observable = this.observableForTimeSeries(metric, intervalMillis);
+        if (observable) {
+            const reporter: ObservableCallback = o => {
+                let value = collector();
+                if (value instanceof Promise) {
+                    value.then(asyncValue => o.observe(asyncValue, facets));
+                }
+                else {
+                    o.observe(value, facets);
+                }
+            };
+            observable.addCallback(reporter);
+            return () => observable.removeCallback(reporter);
+        }
+        else {
+            return () => {};
+        }
     }
+
+    private observableForTimeSeries(metric: MetricName, intervalMillis?: number) {
+        // Use existing observable if any, otherwise create it.
+        let { document, element } = parseMetric(metric);
+        let meterWithInstruments = this.getMeterWithInstruments(document);
+        if (!meterWithInstruments)
+            return;
+        let observable = meterWithInstruments.timeSeries.get(element);
+        if (!observable) {
+            observable = meterWithInstruments.meter.createObservableGauge(element);
+            meterWithInstruments.timeSeries.set(element, observable);
+        }
+        return observable;
+    }
+}
+
+function parseMetric(metric: MetricName): { document: DocumentName, element: ElementPath } {
+    let parts = metric.split("#", 2);
+    return { document: parts[0], element: parts[1] };
 }
