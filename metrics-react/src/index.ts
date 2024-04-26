@@ -1,4 +1,4 @@
-import {useEffect, useRef} from "react";
+import {useEffect, useRef, useState} from "react";
 import {Facets, MetricName} from "@comprehend/metrics/lib/ComprehendMetrics";
 import {comprehendMetrics} from "@comprehend/metrics";
 
@@ -71,4 +71,40 @@ export function useHistogramMetricWithVisibleDuration(organization: string, metr
             comprehendMetrics(organization).histogram(metric, durationInSeconds, facets);
         };
     }, []);
+}
+
+/**
+ * Increment a count metric when the component unmounts, and set a facet value that reports an outcome. This is
+ * useful in situations where a component models a process which may or may not be completed. The hook returns a
+ * function that can be called with a facet value, which will be reported. If the function is called multiple times
+ * before the component unmounts, the value of the final call will be used. If the function is not called, the
+ * default facet value will be ingested with the count.
+ *
+ * For example, consider a component with a signup form. The signup feature has a metric defined with a facet
+ * named {@code outcome} with values {@code abandoned}, {@code completed}, and {@code error}, with the default
+ * value being {@code abandoned}. A user who looks at the form then navigates away without completing it would
+ * ingest a count value with the facet set to {@code abandoned}. If the user completed the signup, then an event
+ * handler would call the returned function with {@code completed}, which would be ingested upon unmount of the
+ * form. If the signup failed because of an error from the server, the returned function would be called with
+ * {@code error}. However, if the user retried and the function was called again with {@code completed}, then that
+ * would be recorded.
+ * @param organization The comprehend organization name
+ * @param metric The metric name, of the form {@code document#some/element/metric}
+ * @param facets Facet values for the metric aside from the outcome facet
+ * @param outcomeFacet The name of the facet that represents the outcome of the process; defaults to {@code outcome}
+ * @param defaultOutcomeFacetValue The facet value to ingest on unmount of none is set; defaults to {@code abandoned}
+ */
+export function useCountMetricWithOutcome(organization: string, metric: MetricName, facets?: Facets,
+                                          outcomeFacet = "outcome",
+                                          defaultOutcomeFacetValue = "abandoned"): (outcome: string) => void {
+    const [outcome, setOutcome] = useState(defaultOutcomeFacetValue);
+    useEffect(() => {
+        return () => {
+            comprehendMetrics(organization).count(metric, {
+                ...facets,
+                [outcomeFacet]: outcome
+            });
+        };
+    }, []);
+    return setOutcome;
 }
