@@ -2,6 +2,10 @@ import {useEffect, useRef, useState} from "react";
 import {Facets, MetricName} from "@comprehend/metrics/lib/ComprehendMetrics";
 import {comprehendMetrics} from "@comprehend/metrics";
 
+// Sometimes a component mounts, unmounts, and remounts rapidly before things stabilize. Make sure we
+// only count mounts that persist for at least half a second.
+const MOUNT_DEBOUNCE_MILLIS = 500;
+
 /**
  * Increments the specified count metric each time the component is mounted. This can be useful for reporting
  * the number of usages of features whose role is to display data.
@@ -11,7 +15,8 @@ import {comprehendMetrics} from "@comprehend/metrics";
  */
 export function useCountMetricOnMount(organization: string, metric: MetricName, facets?: Facets) {
     useEffect(() => {
-        comprehendMetrics(organization).count(metric, facets);
+        let handle = setTimeout(() => comprehendMetrics(organization).count(metric, facets), MOUNT_DEBOUNCE_MILLIS);
+        return () => clearTimeout(handle);
     }, []);
 }
 
@@ -28,9 +33,11 @@ export function useHistogramMetricWithMountedDuration(organization: string, metr
     useEffect(() => {
         const startTime = Date.now();
         return () => {
-            const endTime = Date.now();
-            const durationInSeconds = Math.round((endTime - startTime) / 1000);
-            comprehendMetrics(organization).histogram(metric, durationInSeconds, facets);
+            let durationInMillis = Date.now() - startTime;
+            if (durationInMillis > MOUNT_DEBOUNCE_MILLIS) {
+                const durationInSeconds = Math.round(durationInMillis / 1000);
+                comprehendMetrics(organization).histogram(metric, durationInSeconds, facets);
+            }
         };
     }, []);
 }
@@ -67,8 +74,10 @@ export function useHistogramMetricWithVisibleDuration(organization: string, metr
                 elapsedRef.current += Date.now() - startTimeRef.current;
             }
             document.removeEventListener('visibilitychange', handleVisibilityChange);
-            const durationInSeconds = Math.round(elapsedRef.current / 1000);
-            comprehendMetrics(organization).histogram(metric, durationInSeconds, facets);
+            if (elapsedRef.current > MOUNT_DEBOUNCE_MILLIS) {
+                const durationInSeconds = Math.round(elapsedRef.current / 1000);
+                comprehendMetrics(organization).histogram(metric, durationInSeconds, facets);
+            }
         };
     }, []);
 }
@@ -99,11 +108,14 @@ export function useCountMetricWithOutcome(organization: string, metric: MetricNa
                                           defaultOutcomeFacetValue = "abandoned"): (outcome: string) => void {
     const [outcome, setOutcome] = useState(defaultOutcomeFacetValue);
     useEffect(() => {
+        let mountTime = Date.now();
         return () => {
-            comprehendMetrics(organization).count(metric, {
-                ...facets,
-                [outcomeFacet]: outcome
-            });
+            if (Date.now() - mountTime > MOUNT_DEBOUNCE_MILLIS) {
+                comprehendMetrics(organization).count(metric, {
+                    ...facets,
+                    [outcomeFacet]: outcome
+                });
+            }
         };
     }, []);
     return setOutcome;
