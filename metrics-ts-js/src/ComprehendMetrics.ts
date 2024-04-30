@@ -1,6 +1,7 @@
-import {Meter, Counter, Histogram, ObservableGauge, ObservableCallback} from "@opentelemetry/api";
+import {Counter, Histogram, Meter, ObservableCallback, ObservableGauge} from "@opentelemetry/api";
+import {ExportResult, ExportResultCode} from '@opentelemetry/core';
 import {AggregationTemporalityPreference, OTLPMetricExporter} from "@opentelemetry/exporter-metrics-otlp-http";
-import {MeterProvider, PeriodicExportingMetricReader} from "@opentelemetry/sdk-metrics";
+import {MeterProvider, PeriodicExportingMetricReader, ResourceMetrics} from "@opentelemetry/sdk-metrics";
 import {getMetricsServer} from "./server";
 
 /**
@@ -41,6 +42,20 @@ interface MeterWithInstruments {
     timeSeries: Map<ElementPath, ObservableGauge>
 }
 
+class QuietOTLPMetricExporter extends OTLPMetricExporter {
+    export(metrics: ResourceMetrics, resultCallback: (result: ExportResult) => void) {
+        // The default behavior is to send metrics to the backend even if there is nothing new to say. That is quite
+        // wasteful in situations where there is no user interaction in a frontend application, for example, and
+        // thus no new data.
+        if (metrics.scopeMetrics.length > 0) {
+            super.export(metrics, resultCallback);
+        }
+        else {
+            resultCallback({ code: ExportResultCode.SUCCESS });
+        }
+    }
+}
+
 /**
  * Coordinates metrics ingestion to comprehend.dev. Do not create this directly, but instead call the
  * {@code comprehendMetrics} function.
@@ -48,7 +63,7 @@ interface MeterWithInstruments {
 export class ComprehendMetrics {
     private readonly organization: string;
     private key?: string;
-    private defaultExportInterval = 1000;
+    private defaultExportInterval = 2000;
     private exporter?: OTLPMetricExporter;
     private providersAndMeters = new Map<number, ProviderWithMeters>();
 
@@ -60,7 +75,7 @@ export class ComprehendMetrics {
     private getExporter(): OTLPMetricExporter | undefined {
         if (!this.exporter) {
             if (this.key) {
-                this.exporter = new OTLPMetricExporter({
+                this.exporter = new QuietOTLPMetricExporter({
                     url: `${getMetricsServer()}/${encodeURIComponent(this.organization)}/metrics`,
                     headers: {
                         'Content-Type': 'application/json',
