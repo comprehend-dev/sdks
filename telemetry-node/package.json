@@ -1,0 +1,35 @@
+{
+  "name": "@comprehend/telemetry-node",
+  "version": "0.1.0",
+  "description": "Integration of comprehend.dev with OpenTelemetry in Node.js and similar environemnts.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "test": "jest"
+  },
+  "keywords": [],
+  "author": "Comprehend AB",
+  "license": "LicenseRef-Proprietary-Audit",
+  "private": false,
+  "dependencies": {
+    "@noble/hashes": "^1.8.0",
+    "ws": "^8.18.2"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/sdk-trace-base": "^2.0.1"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/sdk-trace-base": "^2.0.1",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.14.1",
+    "@types/ws": "^8.18.1",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.3.4",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.8.3"
+  }
+}
