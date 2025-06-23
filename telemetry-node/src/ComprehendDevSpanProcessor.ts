@@ -538,7 +538,8 @@ function extractErrorInfo(span: ReadableSpan): {
         (attrs['exception.message'] as string | undefined) ??
         (attrs['http.error_message'] as string | undefined) ??
         (attrs['db.response.status_code'] as string | undefined) ??
-        (isError ? (attrs['otel.status_description'] as string | undefined) : undefined);
+        (isError ? (attrs['otel.status_description'] as string | undefined) : undefined) ??
+        (isError ? (span.status.message as string | undefined) : undefined);
     const type =
         (attrs['exception.type'] as string | undefined) ??
         (attrs['error.type'] as string | undefined) ??
