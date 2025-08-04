@@ -16,14 +16,18 @@ export interface SQLAnalysisResult {
 /** Performs a rough tokenization of the SQL, extracts the tables involved and the operations on them, and
  * produces two versions of the query:
  * - A normalized version for hashing purposes that does not account for whitespace, comments, and collapses
- *   IN clauses that might cause a cardinality explosion.
- * - A presentable version that only does the IN clause collapsing */
+ *   IN clauses and VALUES clauses that might cause a cardinality explosion.
+ * - A presentable version that only does the IN clause and VALUES clause collapsing */
 export function analyzeSQL(sql: string): SQLAnalysisResult {
     let semanticTokens = new Array<Token>();
     let presentableTokens = new Array<Token>();
     let seekingInParen = false;
     let analyzingIn = false;
     let skippingIn = false;
+    let seekingValuesParen = false;
+    let skippingValues = false;
+    let lookingForCommaOrEnd = false;
+    let valuesDepth = 0;
     for (let token of tokenizeSQL(sql)) {
         switch (token.type) {
             case "whitespace":
@@ -87,9 +91,79 @@ export function analyzeSQL(sql: string): SQLAnalysisResult {
                 skippingIn = false;
             }
         }
+        else if (seekingValuesParen) {
+            // We saw VALUES, and now look for an opening (. Skip whitespace/comments, bail if anything else.
+            switch (token.type) {
+                case "comment":
+                case "whitespace":
+                    presentableTokens.push(token);
+                    break;
+                case "punct":
+                    if (token.value === "(") {
+                        // Just add the opening paren, "..." and closing paren - preserve original spacing
+                        presentableTokens.push(token);
+                        presentableTokens.push({ type: "unknown", value: "..." });
+                        presentableTokens.push({ type: "punct", value: ")" });
+                        seekingValuesParen = false;
+                        skippingValues = true;
+                        valuesDepth = 1;
+                    } else {
+                        // Not what we expected, go back to normal processing
+                        presentableTokens.push(token);
+                        seekingValuesParen = false;
+                    }
+                    break;
+                default:
+                    // Not what we expected, go back to normal processing
+                    presentableTokens.push(token);
+                    seekingValuesParen = false;
+                    break;
+            }
+        }
+        else if (skippingValues) {
+            // Skip everything until we've consumed all VALUES tuples
+            if (token.type === "punct") {
+                if (token.value === "(") {
+                    valuesDepth++;
+                } else if (token.value === ")") {
+                    valuesDepth--;
+                    if (valuesDepth === 0) {
+                        // This closes a tuple, check for comma indicating more tuples
+                        lookingForCommaOrEnd = true;
+                        skippingValues = false;
+                    }
+                }
+            }
+        }
+        else if (lookingForCommaOrEnd) {
+            // After closing a VALUES tuple, look for comma (more tuples) or end of VALUES
+            switch (token.type) {
+                case "comment":
+                case "whitespace":
+                    // Skip whitespace/comments while looking for comma or end
+                    break;
+                case "punct":
+                    if (token.value === ",") {
+                        // More tuples coming, continue skipping
+                        lookingForCommaOrEnd = false;
+                        skippingValues = true;
+                    } else {
+                        // Not a comma, so VALUES clause is done
+                        presentableTokens.push(token);
+                        lookingForCommaOrEnd = false;
+                    }
+                    break;
+                default:
+                    // VALUES clause is done, resume normal processing
+                    presentableTokens.push(token);
+                    lookingForCommaOrEnd = false;
+                    break;
+            }
+        }
         else {
             presentableTokens.push(token);
             seekingInParen = token.type === "keyword" && token.value.toUpperCase() === "IN";
+            seekingValuesParen = token.type === "keyword" && token.value.toUpperCase() === "VALUES";
         }
     }
     return {
@@ -285,6 +359,46 @@ export function analyzeSQLTokens(tokens: Token[]) {
                     i = j;
                     continue;
                 }
+            }
+        }
+
+        // Normalize VALUES (...) clauses
+        if (token.type === 'keyword' && token.value === 'VALUES') {
+            if (tokens[i + 1]?.value === '(') {
+                appendToken('VALUES', 'keyword');
+                appendToken('(', 'punct');
+                appendToken('...', 'identifier');
+                appendToken(')', 'punct');
+
+                // Skip all VALUES tuples including comma-separated ones
+                let depth = 0;
+                let j = i + 1;
+                while (j < tokens.length) {
+                    if (tokens[j].value === '(') {
+                        depth++;
+                    } else if (tokens[j].value === ')') {
+                        depth--;
+                        if (depth === 0) {
+                            // Check if there's a comma after this closing paren (more tuples)
+                            let k = j + 1;
+                            while (k < tokens.length && (tokens[k].type === 'whitespace' || tokens[k].type === 'comment')) {
+                                k++;
+                            }
+                            if (tokens[k]?.value === ',') {
+                                // More tuples, continue skipping
+                                j = k + 1;
+                                continue;
+                            } else {
+                                // No more tuples, we're done
+                                break;
+                            }
+                        }
+                    }
+                    j++;
+                }
+
+                i = j + 1;
+                continue;
             }
         }
 

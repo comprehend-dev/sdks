@@ -14,7 +14,7 @@ describe('SQL Analyzer - basic SQL operations', () => {
         const result = analyzeSQL(sql);
 
         expect(result.tableOperations).toEqual({ logs: ['INSERT'] });
-        expect(result.presentableQuery).toEqual(sql);
+        expect(result.presentableQuery).toEqual(`INSERT INTO logs (message, level) VALUES (...)`);
     });
 
     it('detects an INSERT INTO ... SELECT', () => {
@@ -104,7 +104,9 @@ describe('SQL Analyzer - basic SQL operations', () => {
         });
 
         expect(result.normalizedQuery).toMatch(/replace\s+into\s+users/i);
-        expect(result.presentableQuery).toEqual(sql);
+        expect(result.presentableQuery).toEqual(`
+            REPLACE INTO users (id, name) VALUES (...);
+          `);
     });
 
     it('detects operation type from MERGE WHEN clause', () => {
@@ -125,7 +127,15 @@ describe('SQL Analyzer - basic SQL operations', () => {
         });
 
         expect(result.normalizedQuery).toMatch(/merge\s+into\s+inventory/i);
-        expect(result.presentableQuery).toEqual(sql);
+        expect(result.presentableQuery).toEqual(`
+            MERGE INTO inventory AS t
+            USING incoming AS s
+            ON t.sku = s.sku
+            WHEN MATCHED THEN
+              UPDATE SET t.qty = t.qty + s.qty
+            WHEN NOT MATCHED THEN
+              INSERT (sku, qty) VALUES (...);
+          `);
     });
 
     it('handles double-quoted identifiers', () => {
@@ -432,5 +442,142 @@ describe('SQL Analyzer - basic SQL operations', () => {
         // Bonus assertion: normalized query includes EXTRACT(...) intact
         expect(result.normalizedQuery).toMatch(/extract\s*\(.*from.*created.*\)/i);
         expect(result.presentableQuery).toEqual(sql);
+    });
+});
+
+describe('SQL Analyzer - bulk INSERT VALUES cardinality reduction', () => {
+    it('collapses single VALUES tuple to maintain consistency', () => {
+        const sql = `INSERT INTO users (name, email) VALUES ('Alice', 'alice@example.com')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ users: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO users (name, email) VALUES (...)`);
+    });
+
+    it('collapses multiple VALUES tuples to reduce cardinality', () => {
+        const sql = `INSERT INTO users (name, email) VALUES ('Alice', 'alice@example.com'), ('Bob', 'bob@example.com'), ('Charlie', 'charlie@example.com')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ users: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO users (name, email) VALUES (...)`);
+    });
+
+    it('collapses multi-line bulk INSERT VALUES', () => {
+        const sql = `INSERT INTO products (name, price, category_id) VALUES
+            ('Laptop', 999.99, 1),
+            ('Mouse', 29.99, 2),
+            ('Keyboard', 79.99, 2),
+            ('Monitor', 299.99, 3)`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ products: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO products (name, price, category_id) VALUES
+            (...)`);
+    });
+
+    it('handles bulk INSERT with different spacing and formatting', () => {
+        const sql = `INSERT INTO logs(timestamp,level,message)VALUES('2023-01-01','info','start'),('2023-01-02','error','failed'),('2023-01-03','info','end')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ logs: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO logs(timestamp,level,message)VALUES(...)`);
+    });
+
+    it('collapses REPLACE INTO with multiple VALUES tuples', () => {
+        const sql = `REPLACE INTO cache (key, value, expires) VALUES ('user:1', 'data1', 3600), ('user:2', 'data2', 3600)`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ cache: ['INSERT', 'UPDATE'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`REPLACE INTO cache (key, value, expires) VALUES (...)`);
+    });
+
+    it('handles bulk INSERT with complex nested values', () => {
+        const sql = `INSERT INTO events (data, metadata) VALUES
+            ('{"type":"login"}', '{"source":"web","ip":"192.168.1.1"}'),
+            ('{"type":"logout"}', '{"source":"mobile","ip":"10.0.0.1"}')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ events: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO events (data, metadata) VALUES
+            (...)`);
+    });
+
+    it('preserves INSERT with subquery (not VALUES)', () => {
+        const sql = `INSERT INTO archive SELECT * FROM logs WHERE created < '2023-01-01'`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({
+            archive: ['INSERT'],
+            logs: ['SELECT']
+        });
+        expect(result.presentableQuery).toEqual(sql);
+        expect(result.normalizedQuery).not.toContain("VALUES(...)");
+    });
+
+    it('handles bulk INSERT with quoted identifiers', () => {
+        const sql = `INSERT INTO "UserProfiles" ("firstName", "lastName") VALUES ('John', 'Doe'), ('Jane', 'Smith')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ userprofiles: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO "UserProfiles" ("firstName", "lastName") VALUES (...)`);
+    });
+
+    it('handles bulk INSERT with mixed value types including NULL', () => {
+        const sql = `INSERT INTO metrics (name, value, tags) VALUES
+            ('cpu_usage', 85.5, NULL),
+            ('memory_usage', 67.2, 'production'),
+            ('disk_usage', NULL, 'staging')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ metrics: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO metrics (name, value, tags) VALUES
+            (...)`);
+    });
+
+    it('handles very large bulk INSERT (cardinality explosion scenario)', () => {
+        // Generate a bulk insert with many VALUES tuples to simulate real cardinality issues
+        const valueTuples = Array.from({length: 100}, (_, i) => `('user${i}', 'user${i}@example.com')`);
+        const sql = `INSERT INTO users (name, email) VALUES ${valueTuples.join(', ')}`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ users: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO users (name, email) VALUES (...)`);
+
+        // Ensure the normalized query is much shorter than the original
+        expect(result.normalizedQuery.length).toBeLessThan(sql.length / 2);
+    });
+
+    it('handles bulk INSERT with functions and expressions in VALUES', () => {
+        const sql = `INSERT INTO audit_log (event_time, user_id, action) VALUES
+            (NOW(), 1, 'login'),
+            (CURRENT_TIMESTAMP, 2, 'logout'),
+            (DATE('2023-01-01'), 3, 'update')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ audit_log: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO audit_log (event_time, user_id, action) VALUES
+            (...)`);
+    });
+
+    it('handles bulk INSERT with parentheses in string values', () => {
+        const sql = `INSERT INTO comments (text, author) VALUES
+            ('This is a comment (with parentheses)', 'user1'),
+            ('Another comment (also with parens)', 'user2')`;
+        const result = analyzeSQL(sql);
+
+        expect(result.tableOperations).toEqual({ comments: ['INSERT'] });
+        expect(result.normalizedQuery).toContain("VALUES(...)");
+        expect(result.presentableQuery).toEqual(`INSERT INTO comments (text, author) VALUES
+            (...)`);
     });
 });
