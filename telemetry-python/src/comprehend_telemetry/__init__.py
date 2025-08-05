@@ -1,6 +1,7 @@
 """Comprehend Telemetry - OpenTelemetry integration for comprehend.dev"""
 
+from .span_processor import ComprehendDevSpanProcessor
+
 __version__ = "0.1.0"
 
-# Main exports will be added here as we implement the functionality
-__all__ = []
+__all__ = ["ComprehendDevSpanProcessor"]
