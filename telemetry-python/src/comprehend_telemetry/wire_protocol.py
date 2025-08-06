@@ -245,6 +245,10 @@ def _convert_for_wire_protocol(obj: Any) -> Any:
         for field_name in obj.__dataclass_fields__.keys():
             field_value = getattr(obj, field_name)
 
+            # Skip None values - optional fields should be omitted entirely
+            if field_value is None:
+                continue
+
             # Handle 'from_' field name conversion
             if field_name == 'from_':
                 data['from'] = field_value

@@ -419,11 +419,96 @@ class TestSerialization:
                 "subject": "query-abc123",
                 "timestamp": [1754411344, 309532945],
                 "duration": [0, 25000000],
-                "returnedRows": 5,
-                "errorMessage": None,
-                "errorType": None,
-                "stack": None
+                "returnedRows": 5
+                # Note: errorMessage is None so it should be omitted entirely
             }]
         }
 
         assert data == expected_structure
+
+    def test_none_fields_omitted_across_all_types(self):
+        """Test that None values are omitted for all message types with optional fields."""
+        # Test service message
+        service_msg = NewObservedServiceMessage(
+            hash="srv-hash",
+            name="my-service",
+            namespace=None,  # Should be omitted
+            environment="prod"
+        )
+        service_json = serialize_message(service_msg)
+        service_data = json.loads(service_json)
+        assert "namespace" not in service_data
+        assert service_data["environment"] == "prod"
+
+        # Test database message
+        db_msg = NewObservedDatabaseMessage(
+            hash="db-hash",
+            system="postgresql",
+            name=None,  # Should be omitted
+            host="localhost",
+            port=None   # Should be omitted
+        )
+        db_json = serialize_message(db_msg)
+        db_data = json.loads(db_json)
+        assert "name" not in db_data
+        assert "port" not in db_data
+        assert db_data["host"] == "localhost"
+
+        # Test database connection interaction
+        conn_msg = NewObservedDatabaseConnectionMessage(
+            hash="conn-hash",
+            from_="service-hash",
+            to="db-hash",
+            connection=None,  # Should be omitted
+            user="dbuser"
+        )
+        conn_json = serialize_message(conn_msg)
+        conn_data = json.loads(conn_json)
+        assert "connection" not in conn_data
+        assert conn_data["user"] == "dbuser"
+
+        # Test database query interaction
+        query_msg = NewObservedDatabaseQueryMessage(
+            hash="query-hash",
+            from_="service-hash",
+            to="db-hash",
+            query="SELECT * FROM users",
+            selects=["users"],
+            inserts=None,   # Should be omitted
+            updates=None,   # Should be omitted
+            deletes=None    # Should be omitted
+        )
+        query_json = serialize_message(query_msg)
+        query_data = json.loads(query_json)
+        assert "inserts" not in query_data
+        assert "updates" not in query_data
+        assert "deletes" not in query_data
+        assert query_data["selects"] == ["users"]
+
+        # Test HTTP client observation
+        http_obs = HttpClientObservation(
+            subject="req-hash",
+            timestamp=1000,
+            path="/api/test",
+            method="GET",
+            duration=100,
+            status=200,
+            httpVersion=None,      # Should be omitted
+            requestBytes=None,     # Should be omitted
+            responseBytes=1024,
+            errorMessage=None,     # Should be omitted
+            errorType=None,        # Should be omitted
+            stack=None            # Should be omitted
+        )
+        obs_msg = ObservationMessage(seq=1, observations=[http_obs])
+        obs_json = serialize_message(obs_msg)
+        obs_data = json.loads(obs_json)
+        http_data = obs_data["observations"][0]
+
+        assert "httpVersion" not in http_data
+        assert "requestBytes" not in http_data
+        assert "errorMessage" not in http_data
+        assert "errorType" not in http_data
+        assert "stack" not in http_data
+        assert http_data["responseBytes"] == 1024
+        assert http_data["status"] == 200
