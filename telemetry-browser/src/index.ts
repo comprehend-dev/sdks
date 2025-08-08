@@ -1,0 +1,1 @@
+export { ComprehendDevSpanProcessor } from './ComprehendDevSpanProcessor';

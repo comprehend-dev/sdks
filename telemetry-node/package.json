@@ -10,7 +10,7 @@
     "test": "jest"
   },
   "keywords": [],
-  "author": "Comprehend AB",
+  "author": "Comprehend.dev AB",
   "license": "LicenseRef-Proprietary-Audit",
   "private": false,
   "dependencies": {
