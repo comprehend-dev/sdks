@@ -1,0 +1,27 @@
+{
+  "name": "@comprehend/feedback-react",
+  "version": "0.0.1",
+  "description": "",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "build": "tsc"
+  },
+  "files": [
+    "lib/**/*"
+  ],
+  "keywords": [],
+  "author": "Comprehend AB",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/react": "^16.8.0",
+    "react": "^16.8.0",
+    "typescript": "^5.9.2"
+  },
+  "dependencies": {
+    "@comprehend/feedback": "file:../feedback-ts-js"
+  },
+  "peerDependencies": {
+    "react": "^16.8.0 || ^17.0.0 || ^18.0.0"
+  }
+}
