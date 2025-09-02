@@ -1,14 +1,13 @@
 {
   "name": "@comprehend/telemetry-browser",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Integration of comprehend.dev with OpenTelemetry in browser environments.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
     "prepare": "npm run build",
-    "test": "jest",
-    "publish": "npm publish"
+    "test": "jest"
   },
   "keywords": ["comprehend", "telemetry", "opentelemetry", "browser", "web"],
   "author": "Comprehend.dev AB",
