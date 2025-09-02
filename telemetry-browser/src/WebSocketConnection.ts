@@ -49,7 +49,6 @@ export class WebSocketConnection {
             this.ws.onmessage = (event) => {
                 try {
                     const message = JSON.parse(event.data);
-                    this.debug?.(`Received: ${JSON.stringify(message)}`);
                 } catch (error) {
                     this.debug?.(`Failed to parse message: ${error}`);
                 }
@@ -96,7 +95,6 @@ export class WebSocketConnection {
         try {
             const messageStr = JSON.stringify(message);
             this.ws.send(messageStr);
-            this.debug?.(`Sent: ${messageStr}`);
         } catch (error) {
             this.debug?.(`Failed to send message: ${error}`);
             this.messageQueue.push(message);
