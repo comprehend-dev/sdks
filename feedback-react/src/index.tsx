@@ -15,6 +15,7 @@ export function GatherFeeedbackMessageForm({organization, target, cookie, captio
     const [isOpen, setIsOpen] = useState(false);
     const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
     const [inputValue, setInputValue] = useState('');
+    const [error, setError] = useState<string|undefined>(undefined);
     const buttonRef = useRef<HTMLButtonElement | null>(null);
 
     const togglePopup = () => {
@@ -27,9 +28,18 @@ export function GatherFeeedbackMessageForm({organization, target, cookie, captio
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        feedback.send(target, FeedbackKind.message, inputValue, cookie)
-        setIsOpen(false);
-        setInputValue('');
+        feedback.send(target, FeedbackKind.message, inputValue, cookie).then((r) => {
+            if (r.ok) {
+                setIsOpen(false);
+                setInputValue('');
+            }
+            else {
+                if (r.status == 400)
+                    r.json().then((j) => setError(j.error));
+                else
+                    setError(r.statusText);
+            }
+        });
     };
 
     // Close popup if clicked outside
@@ -72,6 +82,7 @@ export function GatherFeeedbackMessageForm({organization, target, cookie, captio
                 }}
             >
                 <form onSubmit={handleSubmit}>
+                    {error !== undefined && <p>Error: {error}</p>}
                     <input
                         type="text"
                         value={inputValue}
