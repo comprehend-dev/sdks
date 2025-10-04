@@ -63,7 +63,7 @@ export class ComprehendFeedback {
         if (timestamp)
             body.event.timestamp = timestamp;
         const request = new Request(
-            getFeedbackServer() + `/${this.organization}/feedback/${document}/${element}`,
+            getFeedbackServer() + `/${encodeURIComponent(this.organization)}/feedback/${encodeURIComponent(document)}/${encodeURIComponent(element)}`,
             {
                 method: "POST",
                 headers: {
@@ -74,7 +74,7 @@ export class ComprehendFeedback {
         );
         if (this.key)
             request.headers.append("Authorization", `Bearer ${this.key}`);
-        await fetch(request);
+        return fetch(request);
     }
 
 }
