@@ -17,7 +17,7 @@ exporters:
   # comprehend.dev exporter
   comprehenddev:
     organization: "your-org"  # Replace with your organization name
-    token: "${env:COMPREHEND_TOKEN}"
+    token: "${env:COMPREHEND_SDK_TOKEN}"
 
   # Debug exporter for debugging (logs to console)
   debug:

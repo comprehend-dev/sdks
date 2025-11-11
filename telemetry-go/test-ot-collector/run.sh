@@ -2,14 +2,14 @@
 set -e
 
 # Load token
-export COMPREHEND_TOKEN=$(cat key)
+export COMPREHEND_SDK_TOKEN=$(cat key)
 
 echo "========================================="
 echo "Test OpenTelemetry Collector Setup"
 echo "========================================="
 echo ""
-echo "Organization: jnthn-testing"
-echo "Token: ${COMPREHEND_TOKEN:0:20}..."
+echo "Organization: your-org (configured in config.yaml)"
+echo "Token: ${COMPREHEND_SDK_TOKEN:0:20}..."
 echo ""
 
 # Check if collector binary exists

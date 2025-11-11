@@ -21,7 +21,7 @@ The comprehend.dev Collector Exporter allows you to send traces from the OpenTel
 exporters:
   comprehenddev:
     organization: "your-org"
-    token: "${env:COMPREHEND_TOKEN}"
+    token: "${env:COMPREHEND_SDK_TOKEN}"
 
 service:
   pipelines:

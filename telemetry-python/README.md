@@ -35,10 +35,10 @@ resource = Resource.create({
 tracer_provider = TracerProvider(resource=resource)
 
 # Add comprehend.dev telemetry processor
-if os.getenv("COMPREHEND_INGESTION_TOKEN"):
+if os.getenv("COMPREHEND_SDK_TOKEN"):
     comprehend_processor = ComprehendDevSpanProcessor(
         organization='your-org',  # Use your organization name
-        token=os.getenv("COMPREHEND_INGESTION_TOKEN"),
+        token=os.getenv("COMPREHEND_SDK_TOKEN"),
         debug=True  # Optional: enable debug logging
     )
     tracer_provider.add_span_processor(comprehend_processor)
@@ -73,10 +73,10 @@ import os
 from comprehend_telemetry import ComprehendDevSpanProcessor
 
 # Add to your existing tracer provider
-if os.getenv("COMPREHEND_INGESTION_TOKEN"):
+if os.getenv("COMPREHEND_SDK_TOKEN"):
     comprehend_processor = ComprehendDevSpanProcessor(
         organization='your-org',
-        token=os.getenv("COMPREHEND_INGESTION_TOKEN"),
+        token=os.getenv("COMPREHEND_SDK_TOKEN"),
         debug=False  # Optional
     )
     tracer_provider.add_span_processor(comprehend_processor)
@@ -84,10 +84,10 @@ if os.getenv("COMPREHEND_INGESTION_TOKEN"):
 
 ## Configuration
 
-Set your comprehend.dev ingestion token as an environment variable:
+Set your comprehend.dev SDK token as an environment variable:
 
 ```bash
-export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
+export COMPREHEND_SDK_TOKEN=your-token-here
 ```
 
 **Note:** In production environments, the token should be stored in a secure secret management system (such as AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, or your cloud provider's secret management service) and injected into the environment through your container orchestrator's workload definition or service configuration.

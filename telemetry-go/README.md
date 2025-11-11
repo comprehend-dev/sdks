@@ -87,7 +87,7 @@ func main() {
 	// Create comprehend.dev span processor
 	processor := telemetry.NewProcessor(
 		"your-org", // Your organization name
-		os.Getenv("COMPREHEND_INGESTION_TOKEN"),
+		os.Getenv("COMPREHEND_SDK_TOKEN"),
 		telemetry.WithDebug(), // Optional: enable debug logging
 	)
 
@@ -125,7 +125,7 @@ import telemetry "github.com/comprehend-dev/sdks/telemetry-go"
 // Create the processor
 processor := telemetry.NewProcessor(
 	"your-org",
-	os.Getenv("COMPREHEND_INGESTION_TOKEN"),
+	os.Getenv("COMPREHEND_SDK_TOKEN"),
 )
 
 // Add to your existing tracer provider
@@ -141,7 +141,7 @@ tp := sdktrace.NewTracerProvider(
 ```go
 processor := telemetry.NewProcessor(
 	"your-org",
-	os.Getenv("COMPREHEND_INGESTION_TOKEN"),
+	os.Getenv("COMPREHEND_SDK_TOKEN"),
 	telemetry.WithDebug(),           // Enable debug logging
 	telemetry.WithLogger(myLogger),  // Use custom slog.Logger
 )
@@ -359,7 +359,7 @@ exporters:
   # comprehend.dev exporter
   comprehenddev:
     organization: "your-org"
-    token: "${env:COMPREHEND_TOKEN}"
+    token: "${env:COMPREHEND_SDK_TOKEN}"
 
   # Optional: Debug exporter for debugging (logs to console)
   debug:
@@ -373,12 +373,12 @@ service:
       exporters: [comprehenddev, debug]
 ```
 
-**Note:** The `${env:COMPREHEND_TOKEN}` syntax requires the `envprovider` to be registered in your collector's main.go (as shown in the example above).
+**Note:** The `${env:COMPREHEND_SDK_TOKEN}` syntax requires the `envprovider` to be registered in your collector's main.go (as shown in the example above).
 
 ### Run the Collector
 
 ```bash
-export COMPREHEND_TOKEN="your-token-here"
+export COMPREHEND_SDK_TOKEN="your-token-here"
 ./my-otel-collector --config=config.yaml
 ```
 
@@ -574,15 +574,11 @@ func main() {
 
 Set your comprehend.dev ingestion token as an environment variable:
 
-**For SDK SpanProcessor:**
 ```bash
-export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
+export COMPREHEND_SDK_TOKEN=your-token-here
 ```
 
-**For Collector Exporter:**
-```bash
-export COMPREHEND_TOKEN=your-ingestion-token-here
-```
+This same token is used for both the SDK SpanProcessor and the Collector Exporter.
 
 **Production Note:** In production, store tokens in a secure secret management system (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, etc.) and inject through your orchestrator's configuration.
 

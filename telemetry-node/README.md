@@ -34,7 +34,7 @@ const sdk = new NodeSDK({
     spanProcessors: [
         new ComprehendDevSpanProcessor({
             organization: 'your-org',  // Use your organization name
-            token: process.env.COMPREHEND_INGESTION_TOKEN!,
+            token: process.env.COMPREHEND_SDK_TOKEN!,
             debug: true  // Optional: enable debug logging (or pass a custom logger function)
         })
     ],
@@ -59,7 +59,7 @@ import { ComprehendDevSpanProcessor } from '@comprehend/telemetry-node';
 // Add to your existing span processors array
 const comprehendProcessor = new ComprehendDevSpanProcessor({
     organization: 'your-org',
-    token: process.env.COMPREHEND_INGESTION_TOKEN!,
+    token: process.env.COMPREHEND_SDK_TOKEN!,
     debug: false  // Optional
 });
 
@@ -78,10 +78,10 @@ tracerProvider.addSpanProcessor(comprehendProcessor);
 
 ## Configuration
 
-Set your comprehend.dev ingestion token as an environment variable:
+Set your comprehend.dev SDK token as an environment variable:
 
 ```bash
-export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
+export COMPREHEND_SDK_TOKEN=your-token-here
 ```
 
 **Note:** In production environments, the token should be stored in a secure secret management system (such as AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, or your cloud provider's secret management service) and injected into the environment through your container orchestrator's workload definition or service configuration.

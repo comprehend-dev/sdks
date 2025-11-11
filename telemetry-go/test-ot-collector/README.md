@@ -47,7 +47,7 @@ cd ..
 In one terminal:
 
 ```bash
-export COMPREHEND_TOKEN=$(cat key)
+export COMPREHEND_SDK_TOKEN=$(cat key)
 ./test-ot-collector --config=config.yaml
 ```
 
@@ -177,7 +177,7 @@ go build -o sample-app .
 ### Collector won't start
 
 - Check that ports 4317 and 4318 are not in use
-- Verify COMPREHEND_TOKEN is set: `echo $COMPREHEND_TOKEN`
+- Verify COMPREHEND_SDK_TOKEN is set: `echo $COMPREHEND_SDK_TOKEN`
 - Check config.yaml for syntax errors
 
 ### Sample app can't connect

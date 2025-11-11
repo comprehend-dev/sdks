@@ -32,10 +32,10 @@ func main() {
 		log.Fatalf("Failed to create resource: %v", err)
 	}
 
-	// Get ingestion token from environment
-	token := os.Getenv("COMPREHEND_INGESTION_TOKEN")
+	// Get SDK token from environment
+	token := os.Getenv("COMPREHEND_SDK_TOKEN")
 	if token == "" {
-		log.Fatal("COMPREHEND_INGESTION_TOKEN environment variable is required")
+		log.Fatal("COMPREHEND_SDK_TOKEN environment variable is required")
 	}
 
 	// Create Comprehend.dev span processor

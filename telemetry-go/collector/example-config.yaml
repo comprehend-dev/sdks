@@ -2,7 +2,7 @@
 #
 # To use this configuration:
 # 1. Replace "your-org" with your comprehend.dev organization name
-# 2. Set the COMPREHEND_TOKEN environment variable with your token
+# 2. Set the COMPREHEND_SDK_TOKEN environment variable with your token
 # 3. Run: ./my-otel-collector --config=example-config.yaml
 
 receivers:
@@ -34,7 +34,7 @@ exporters:
   # comprehend.dev exporter
   comprehenddev:
     organization: "your-org"  # Replace with your organization name
-    token: "${env:COMPREHEND_TOKEN}"  # Uses COMPREHEND_TOKEN environment variable
+    token: "${env:COMPREHEND_SDK_TOKEN}"  # Uses COMPREHEND_SDK_TOKEN environment variable
     # endpoint: "wss://ingestion.comprehend.dev"  # Optional, uses default if not specified
 
   # Optional: Logging exporter for debugging
