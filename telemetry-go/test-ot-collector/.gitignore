@@ -1,0 +1,9 @@
+# Compiled binaries
+test-ot-collector
+sample-app/sample-app
+
+# Sensitive files
+key
+
+# Logs
+*.log

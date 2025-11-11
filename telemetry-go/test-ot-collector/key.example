@@ -1,0 +1,6 @@
+comprehend_YOUR_TOKEN_HERE
+
+# To use this example:
+# 1. Copy this file to 'key': cp key.example key
+# 2. Replace YOUR_TOKEN_HERE with your actual comprehend.dev ingestion token
+# 3. The 'key' file is gitignored and will not be committed

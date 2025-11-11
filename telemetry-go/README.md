@@ -165,9 +165,42 @@ The Collector Exporter runs in the OpenTelemetry Collector for centralized telem
 └─────────────┘     └─────────────┘     └──────────────┘     └──────────────┘
 ```
 
-### Building a Custom Collector
+### Option 1: Add to Existing Collector
 
-To use the comprehend.dev exporter, you need to build a custom OpenTelemetry Collector.
+If you already have a custom OpenTelemetry Collector, add the comprehend.dev exporter to your existing `main.go`:
+
+```go
+import (
+	comprehendexporter "github.com/comprehend-dev/sdks/telemetry-go/collector"
+)
+
+func components() (otelcol.Factories, error) {
+	// ... your existing factory setup ...
+
+	// Create type for comprehend.dev exporter
+	comprehendType, err := component.NewType(comprehendexporter.TypeStr)
+	if err != nil {
+		return factories, err
+	}
+
+	// Add to your exporters map
+	factories.Exporters[comprehendType] = comprehendexporter.NewFactory()
+
+	return factories, nil
+}
+```
+
+Then rebuild your collector:
+
+```bash
+go get github.com/comprehend-dev/sdks/telemetry-go
+go mod tidy
+go build
+```
+
+### Option 2: Create New Collector from Scratch
+
+To build a new custom collector with the comprehend.dev exporter:
 
 #### 1. Create a new directory
 
@@ -191,7 +224,18 @@ import (
 	"log"
 
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/confmap"
+	"go.opentelemetry.io/collector/confmap/provider/envprovider"
+	"go.opentelemetry.io/collector/confmap/provider/fileprovider"
+	"go.opentelemetry.io/collector/connector"
+	"go.opentelemetry.io/collector/exporter"
+	"go.opentelemetry.io/collector/exporter/debugexporter"
+	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/otelcol"
+	"go.opentelemetry.io/collector/processor"
+	"go.opentelemetry.io/collector/processor/batchprocessor"
+	"go.opentelemetry.io/collector/receiver"
+	"go.opentelemetry.io/collector/receiver/otlpreceiver"
 
 	comprehendexporter "github.com/comprehend-dev/sdks/telemetry-go/collector"
 )
@@ -208,7 +252,24 @@ func main() {
 		Version:     "1.0.0",
 	}
 
-	if err := run(otelcol.CollectorSettings{BuildInfo: info, Factories: factories}); err != nil {
+	settings := otelcol.CollectorSettings{
+		BuildInfo: info,
+		Factories: func() (otelcol.Factories, error) {
+			return factories, nil
+		},
+		ConfigProviderSettings: otelcol.ConfigProviderSettings{
+			ResolverSettings: confmap.ResolverSettings{
+				URIs:          []string{"file:config.yaml"},
+				DefaultScheme: "file",
+				ProviderFactories: []confmap.ProviderFactory{
+					fileprovider.NewFactory(),
+					envprovider.NewFactory(),
+				},
+			},
+		},
+	}
+
+	if err := run(settings); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -217,30 +278,43 @@ func components() (otelcol.Factories, error) {
 	var err error
 	factories := otelcol.Factories{}
 
-	// Add default components
-	factories.Receivers, err = otelcol.ReceiversFactories()
+	// Create component types
+	otlpType, err := component.NewType("otlp")
 	if err != nil {
-		return otelcol.Factories{}, err
+		return factories, err
 	}
 
-	factories.Processors, err = otelcol.ProcessorsFactories()
+	batchType, err := component.NewType("batch")
 	if err != nil {
-		return otelcol.Factories{}, err
+		return factories, err
 	}
 
-	// Add default exporters
-	factories.Exporters, err = otelcol.ExportersFactories()
+	debugType, err := component.NewType("debug")
 	if err != nil {
-		return otelcol.Factories{}, err
+		return factories, err
 	}
 
-	// Add comprehend.dev exporter
-	factories.Exporters[comprehendexporter.TypeStr] = comprehendexporter.NewFactory()
-
-	factories.Extensions, err = otelcol.ExtensionsFactories()
+	comprehendType, err := component.NewType(comprehendexporter.TypeStr)
 	if err != nil {
-		return otelcol.Factories{}, err
+		return factories, err
 	}
+
+	// Register component factories
+	factories.Receivers = map[component.Type]receiver.Factory{
+		otlpType: otlpreceiver.NewFactory(),
+	}
+
+	factories.Processors = map[component.Type]processor.Factory{
+		batchType: batchprocessor.NewFactory(),
+	}
+
+	factories.Exporters = map[component.Type]exporter.Factory{
+		debugType:      debugexporter.NewFactory(),
+		comprehendType: comprehendexporter.NewFactory(),
+	}
+
+	factories.Extensions = make(map[component.Type]extension.Factory)
+	factories.Connectors = make(map[component.Type]connector.Factory)
 
 	return factories, nil
 }
@@ -251,9 +325,12 @@ func run(params otelcol.CollectorSettings) error {
 }
 ```
 
-#### 4. Build the collector
+**Note:** This example includes only the essential components (OTLP receiver, batch processor, debug and comprehend.dev exporters). Add additional components as needed for your use case.
+
+#### 4. Install dependencies and build
 
 ```bash
+go get github.com/comprehend-dev/sdks/telemetry-go
 go mod tidy
 go build -o my-otel-collector
 ```
@@ -284,24 +361,19 @@ exporters:
     organization: "your-org"
     token: "${env:COMPREHEND_TOKEN}"
 
-  # Optional: Logging exporter for debugging
-  logging:
-    verbosity: normal
-
-extensions:
-  health_check:
-    endpoint: 0.0.0.0:13133
+  # Optional: Debug exporter for debugging (logs to console)
+  debug:
+    verbosity: detailed
 
 service:
-  extensions: [health_check]
   pipelines:
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [comprehenddev]
+      exporters: [comprehenddev, debug]
 ```
 
-See [collector/example-config.yaml](./collector/example-config.yaml) for a complete example with comments.
+**Note:** The `${env:COMPREHEND_TOKEN}` syntax requires the `envprovider` to be registered in your collector's main.go (as shown in the example above).
 
 ### Run the Collector
 
@@ -309,6 +381,21 @@ See [collector/example-config.yaml](./collector/example-config.yaml) for a compl
 export COMPREHEND_TOKEN="your-token-here"
 ./my-otel-collector --config=config.yaml
 ```
+
+### Complete Working Example
+
+A complete working example with a sample application can be found in the [test-ot-collector](https://github.com/comprehend-dev/sdks/tree/main/telemetry-go/test-ot-collector) directory of this repository. It includes:
+
+- Custom collector with comprehend.dev exporter
+- Sample Go application that sends traces
+- Full configuration and documentation
+- Helper scripts for easy setup
+
+The example demonstrates capturing:
+- HTTP server requests (GET /users, GET /products, POST /orders)
+- Database operations (SQLite, PostgreSQL, MySQL)
+- External HTTP calls
+- All traces sent through the collector to comprehend.dev
 
 ### Sending Data to the Collector
 
@@ -487,8 +574,14 @@ func main() {
 
 Set your comprehend.dev ingestion token as an environment variable:
 
+**For SDK SpanProcessor:**
 ```bash
 export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
+```
+
+**For Collector Exporter:**
+```bash
+export COMPREHEND_TOKEN=your-ingestion-token-here
 ```
 
 **Production Note:** In production, store tokens in a secure secret management system (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, etc.) and inject through your orchestrator's configuration.

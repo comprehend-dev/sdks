@@ -1,0 +1,35 @@
+receivers:
+  # OTLP receiver for receiving traces from applications
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Batch processor to reduce number of outgoing requests
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  # comprehend.dev exporter
+  comprehenddev:
+    organization: "your-org"  # Replace with your organization name
+    token: "${env:COMPREHEND_TOKEN}"
+
+  # Debug exporter for debugging (logs to console)
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [comprehenddev, debug]
+
+  telemetry:
+    logs:
+      level: info
