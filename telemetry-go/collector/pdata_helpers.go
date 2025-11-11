@@ -1,0 +1,452 @@
+package collector
+
+import (
+	"net/url"
+	"strconv"
+	"strings"
+
+	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+)
+
+// extractServiceInfoFromPdata extracts service information from pdata resource attributes
+func extractServiceInfoFromPdata(resourceAttrs pcommon.Map) *telemetry.ServiceInfo {
+	name := getPdataStringAttributeFromMap(resourceAttrs, "service.name")
+	if name == "" {
+		return nil
+	}
+
+	namespace := getPdataStringAttributeFromMap(resourceAttrs, "service.namespace")
+	environment := getPdataStringAttributeFromMap(resourceAttrs, "deployment.environment")
+
+	idString := "service:" + name + ":" + namespace + ":" + environment
+	hash := hashIDString(idString)
+
+	return &telemetry.ServiceInfo{
+		Name:        name,
+		Namespace:   namespace,
+		Environment: environment,
+		Hash:        hash,
+	}
+}
+
+// extractHTTPClientInfoFromPdata extracts HTTP client information from a pdata span
+func extractHTTPClientInfoFromPdata(span ptrace.Span) *telemetry.HTTPClientInfo {
+	urlStr := getPdataStringAttribute(span.Attributes(), "http.url")
+	if urlStr == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(urlStr)
+	if err != nil {
+		return nil
+	}
+
+	protocol := strings.TrimSuffix(parsed.Scheme, ":")
+	host := parsed.Hostname()
+	port := parsed.Port()
+	if port == "" {
+		if protocol == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	portNum, _ := strconv.Atoi(port)
+
+	idString := "http-service:" + protocol + ":" + host + ":" + strconv.Itoa(portNum)
+	hash := hashIDString(idString)
+
+	return &telemetry.HTTPClientInfo{
+		Protocol: protocol,
+		Host:     host,
+		Port:     portNum,
+		Hash:     hash,
+	}
+}
+
+// extractDatabaseInfoFromPdata extracts database information from a pdata span
+func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
+	system := getPdataStringAttribute(span.Attributes(), "db.system")
+	if system == "" {
+		return nil
+	}
+
+	// Parse connection string (reuse the existing function from parent package)
+	rawConnection := getPdataStringAttribute(span.Attributes(), "db.connection_string")
+	var host, port, name, connection, user string
+
+	if rawConnection != "" {
+		// Use existing parser from parent package
+		parsed := parseDatabaseConnectionString(rawConnection)
+		host = parsed.host
+		port = parsed.port
+		name = parsed.name
+		connection = parsed.scrubbed
+		user = parsed.user
+	} else {
+		host = getPdataStringAttribute(span.Attributes(), "net.peer.name")
+		if host == "" {
+			host = getPdataStringAttribute(span.Attributes(), "net.peer.ip")
+		}
+		if peerPort := getPdataInt64Attribute(span.Attributes(), "net.peer.port"); peerPort > 0 {
+			port = strconv.FormatInt(peerPort, 10)
+		}
+		name = getPdataStringAttribute(span.Attributes(), "db.name")
+	}
+
+	portNum := 0
+	if port != "" {
+		portNum, _ = strconv.Atoi(port)
+	}
+
+	idString := "database:" + system + ":" + host + ":" + port + ":" + name
+	hash := hashIDString(idString)
+
+	statement := getPdataStringAttribute(span.Attributes(), "db.statement")
+
+	return &telemetry.DatabaseInfo{
+		System:     system,
+		Host:       host,
+		Port:       portNum,
+		Name:       name,
+		Connection: connection,
+		User:       user,
+		Statement:  statement,
+		Hash:       hash,
+	}
+}
+
+// extractHTTPPathFromPdata extracts the HTTP path from pdata span attributes
+func extractHTTPPathFromPdata(attrs pcommon.Map) string {
+	// Try http.target first
+	if target := getPdataStringAttributeFromMap(attrs, "http.target"); target != "" {
+		if parsed, err := url.Parse(target); err == nil {
+			return parsed.Path
+		}
+		return target
+	}
+
+	// Try http.url
+	if urlStr := getPdataStringAttributeFromMap(attrs, "http.url"); urlStr != "" {
+		if parsed, err := url.Parse(urlStr); err == nil {
+			return parsed.Path
+		}
+	}
+
+	return "/"
+}
+
+// createHTTPServerObservationFromPdata creates an HTTP server observation from a pdata span
+func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash string) *telemetry.HttpServerObservation {
+	attrs := span.Attributes()
+	path := extractHTTPPathFromPdata(attrs)
+
+	status := int(getPdataInt64Attribute(attrs, "http.status_code"))
+	if status == 0 {
+		status = 200
+	}
+
+	duration := spanDurationToHrTime(span)
+	timestamp := spanStartTimeToHrTime(span)
+
+	obs := &telemetry.HttpServerObservation{
+		Type:      "http-server",
+		Subject:   routeHash,
+		Timestamp: timestamp,
+		Path:      path,
+		Status:    status,
+		Duration:  duration,
+	}
+
+	// Optional fields
+	if httpVersion := getPdataStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+		obs.HttpVersion = &httpVersion
+	}
+	if userAgent := getPdataStringAttribute(attrs, "http.user_agent"); userAgent != "" {
+		obs.UserAgent = &userAgent
+	}
+	if reqBytes := getPdataInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+		obs.RequestBytes = &reqBytes
+	}
+	if respBytes := getPdataInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+		obs.ResponseBytes = &respBytes
+	}
+
+	// Extract error info
+	errInfo := extractErrorInfoFromPdata(span)
+	if errInfo.Message != "" {
+		obs.ErrorMessage = &errInfo.Message
+	}
+	if errInfo.Type != "" {
+		obs.ErrorType = &errInfo.Type
+	}
+	if errInfo.Stack != "" {
+		obs.Stack = &errInfo.Stack
+	}
+
+	return obs
+}
+
+// createHTTPClientObservationFromPdata creates an HTTP client observation from a pdata span
+func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, method string) *telemetry.HttpClientObservation {
+	attrs := span.Attributes()
+	duration := spanDurationToHrTime(span)
+	timestamp := spanStartTimeToHrTime(span)
+
+	obs := &telemetry.HttpClientObservation{
+		Type:      "http-client",
+		Subject:   requestHash,
+		Timestamp: timestamp,
+		Path:      path,
+		Method:    method,
+		Duration:  duration,
+	}
+
+	// Optional fields
+	if status := getPdataInt64Attribute(attrs, "http.status_code"); status > 0 {
+		statusInt := int(status)
+		obs.Status = &statusInt
+	}
+	if httpVersion := getPdataStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+		obs.HttpVersion = &httpVersion
+	}
+	if reqBytes := getPdataInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+		obs.RequestBytes = &reqBytes
+	}
+	if respBytes := getPdataInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+		obs.ResponseBytes = &respBytes
+	}
+
+	// Extract error info
+	errInfo := extractErrorInfoFromPdata(span)
+	if errInfo.Message != "" {
+		obs.ErrorMessage = &errInfo.Message
+	}
+	if errInfo.Type != "" {
+		obs.ErrorType = &errInfo.Type
+	}
+	if errInfo.Stack != "" {
+		obs.Stack = &errInfo.Stack
+	}
+
+	return obs
+}
+
+// createDatabaseQueryObservationFromPdata creates a database query observation from a pdata span
+func createDatabaseQueryObservationFromPdata(span ptrace.Span, queryHash string) *telemetry.DatabaseQueryObservation {
+	attrs := span.Attributes()
+	duration := spanDurationToHrTime(span)
+	timestamp := spanStartTimeToHrTime(span)
+
+	obs := &telemetry.DatabaseQueryObservation{
+		Type:      "db-query",
+		Subject:   queryHash,
+		Timestamp: timestamp,
+		Duration:  duration,
+	}
+
+	// Optional fields
+	if returnedRows := getPdataInt64Attribute(attrs, "db.response.returned_rows"); returnedRows > 0 {
+		obs.ReturnedRows = &returnedRows
+	} else if sqlRows := getPdataInt64Attribute(attrs, "db.sql.rows"); sqlRows > 0 {
+		obs.ReturnedRows = &sqlRows
+	}
+
+	// Extract error info
+	errInfo := extractErrorInfoFromPdata(span)
+	if errInfo.Message != "" {
+		obs.ErrorMessage = &errInfo.Message
+	}
+	if errInfo.Type != "" {
+		obs.ErrorType = &errInfo.Type
+	}
+	if errInfo.Stack != "" {
+		obs.Stack = &errInfo.Stack
+	}
+
+	return obs
+}
+
+// extractErrorInfoFromPdata extracts error information from a pdata span
+func extractErrorInfoFromPdata(span ptrace.Span) telemetry.ErrorInfo {
+	var message, errorType, stack string
+
+	// Try to extract from exception event first
+	events := span.Events()
+	for i := 0; i < events.Len(); i++ {
+		event := events.At(i)
+		if event.Name() == "exception" {
+			event.Attributes().Range(func(k string, v pcommon.Value) bool {
+				if k == "exception.message" {
+					message = v.AsString()
+				} else if k == "exception.type" {
+					errorType = v.AsString()
+				} else if k == "exception.stacktrace" {
+					stack = v.AsString()
+				}
+				return true
+			})
+			if message != "" || errorType != "" || stack != "" {
+				return telemetry.ErrorInfo{Message: message, Type: errorType, Stack: stack}
+			}
+		}
+	}
+
+	// Fallback to span attributes
+	attrs := span.Attributes()
+	isError := span.Status().Code() == ptrace.StatusCodeError
+
+	message = getPdataStringAttributeFromMap(attrs, "exception.message")
+	if message == "" {
+		message = getPdataStringAttributeFromMap(attrs, "http.error_message")
+	}
+	if message == "" {
+		message = getPdataStringAttributeFromMap(attrs, "db.response.status_code")
+	}
+	if message == "" && isError {
+		message = getPdataStringAttributeFromMap(attrs, "otel.status_description")
+	}
+	if message == "" && isError {
+		message = span.Status().Message()
+	}
+
+	errorType = getPdataStringAttributeFromMap(attrs, "exception.type")
+	if errorType == "" {
+		errorType = getPdataStringAttributeFromMap(attrs, "error.type")
+	}
+	if errorType == "" {
+		errorType = getPdataStringAttributeFromMap(attrs, "http.error_name")
+	}
+
+	stack = getPdataStringAttributeFromMap(attrs, "exception.stacktrace")
+
+	return telemetry.ErrorInfo{Message: message, Type: errorType, Stack: stack}
+}
+
+// spanDurationToHrTime converts pdata span duration to HrTime
+func spanDurationToHrTime(span ptrace.Span) telemetry.HrTime {
+	nanos := span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime()).Nanoseconds()
+	seconds := nanos / 1e9
+	remainingNanos := nanos % 1e9
+	return telemetry.HrTime{seconds, remainingNanos}
+}
+
+// spanStartTimeToHrTime converts pdata span start time to HrTime
+func spanStartTimeToHrTime(span ptrace.Span) telemetry.HrTime {
+	nanos := span.StartTimestamp().AsTime().UnixNano()
+	seconds := nanos / 1e9
+	remainingNanos := nanos % 1e9
+	return telemetry.HrTime{seconds, remainingNanos}
+}
+
+// getPdataStringAttribute gets a string attribute from pdata attributes
+func getPdataStringAttribute(attrs pcommon.Map, key string) string {
+	if val, ok := attrs.Get(key); ok {
+		return val.AsString()
+	}
+	return ""
+}
+
+// getPdataStringAttributeFromMap gets a string attribute from a pdata map
+func getPdataStringAttributeFromMap(attrs pcommon.Map, key string) string {
+	if val, ok := attrs.Get(key); ok {
+		return val.AsString()
+	}
+	return ""
+}
+
+// getPdataInt64Attribute gets an int64 attribute from pdata attributes
+func getPdataInt64Attribute(attrs pcommon.Map, key string) int64 {
+	if val, ok := attrs.Get(key); ok {
+		return val.Int()
+	}
+	return 0
+}
+
+// parseDatabaseConnectionString parses a database connection string
+type databaseConnectionInfo struct {
+	scrubbed string
+	user     string
+	host     string
+	port     string
+	name     string
+}
+
+func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
+	// Try URL-style parsing first
+	if parsed, err := url.Parse(conn); err == nil && parsed.Scheme != "" {
+		user := parsed.User.Username()
+		host := parsed.Hostname()
+		port := parsed.Port()
+		dbName := strings.TrimPrefix(parsed.Path, "/")
+
+		// Scrub credentials
+		parsed.User = nil
+		scrubbed := parsed.String()
+
+		return &databaseConnectionInfo{
+			scrubbed: scrubbed,
+			user:     user,
+			host:     host,
+			port:     port,
+			name:     dbName,
+		}
+	}
+
+	// Fallback to semicolon-delimited parsing
+	parts := strings.Split(conn, ";")
+	kv := make(map[string]string)
+
+	for _, part := range parts {
+		split := strings.SplitN(part, "=", 2)
+		if len(split) == 2 {
+			key := strings.ToLower(strings.TrimSpace(split[0]))
+			value := strings.TrimSpace(split[1])
+			kv[key] = value
+		}
+	}
+
+	user := ""
+	if u := kv["user id"]; u != "" {
+		user = u
+	} else if u := kv["uid"]; u != "" {
+		user = u
+	}
+
+	host := ""
+	if h := kv["server"]; h != "" {
+		host = h
+	} else if h := kv["data source"]; h != "" {
+		host = h
+	} else if h := kv["address"]; h != "" {
+		host = h
+	}
+
+	port := kv["port"]
+
+	name := ""
+	if n := kv["database"]; n != "" {
+		name = n
+	} else if n := kv["initial catalog"]; n != "" {
+		name = n
+	}
+
+	// Reconstruct scrubbed connection string
+	scrubbedParts := []string{}
+	for key, value := range kv {
+		if key != "user id" && key != "uid" && key != "password" && key != "pwd" {
+			scrubbedParts = append(scrubbedParts, key+"="+value)
+		}
+	}
+	scrubbed := strings.Join(scrubbedParts, ";")
+
+	return &databaseConnectionInfo{
+		scrubbed: scrubbed,
+		user:     user,
+		host:     host,
+		port:     port,
+		name:     name,
+	}
+}

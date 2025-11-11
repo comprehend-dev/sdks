@@ -2,17 +2,56 @@
 
 OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Go application's architecture and performance.
 
-## Installation
+## Table of Contents
+
+- [Overview](#overview)
+- [Choose Your Integration](#choose-your-integration)
+- [SDK SpanProcessor](#sdk-spanprocessor)
+- [Collector Exporter](#collector-exporter)
+- [What It Captures](#what-it-captures)
+- [Framework Support](#framework-support)
+- [Development](#development)
+
+## Overview
+
+This package provides two ways to send telemetry data to comprehend.dev:
+
+1. **SDK SpanProcessor** - Runs directly in your application process
+2. **Collector Exporter** - Runs in the OpenTelemetry Collector for centralized processing
+
+## Choose Your Integration
+
+### Use SDK SpanProcessor when:
+- ✅ You have a simple single-service application
+- ✅ You want minimal infrastructure and setup
+- ✅ You prefer in-process telemetry
+- ✅ Direct connection to comprehend.dev is acceptable
+
+### Use Collector Exporter when:
+- ✅ You have multiple services/microservices
+- ✅ You want centralized telemetry processing
+- ✅ You need to reduce application overhead
+- ✅ You're already using the OpenTelemetry Collector
+- ✅ You need data transformation/filtering before sending
+- ✅ You want to fan-out telemetry to multiple backends
+
+---
+
+## SDK SpanProcessor
+
+The SDK SpanProcessor integrates directly into your Go application.
+
+### Installation
 
 ```bash
 go get github.com/comprehend-dev/sdks/telemetry-go
 ```
 
-## Quick Start
+### Quick Start
 
-### Starting from scratch
+#### Starting from scratch
 
-If you don't have OpenTelemetry set up yet, here's a complete setup:
+If you don't have OpenTelemetry set up yet:
 
 ```go
 package main
@@ -45,7 +84,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Create Comprehend.dev span processor
+	// Create comprehend.dev span processor
 	processor := telemetry.NewProcessor(
 		"your-org", // Your organization name
 		os.Getenv("COMPREHEND_INGESTION_TOKEN"),
@@ -76,9 +115,9 @@ func main() {
 }
 ```
 
-### Adding to existing OpenTelemetry setup
+#### Adding to existing OpenTelemetry setup
 
-If you already have OpenTelemetry configured, simply add the Comprehend.dev processor to your existing span processors:
+If you already have OpenTelemetry configured:
 
 ```go
 import telemetry "github.com/comprehend-dev/sdks/telemetry-go"
@@ -97,19 +136,7 @@ tp := sdktrace.NewTracerProvider(
 )
 ```
 
-## Configuration
-
-Set your comprehend.dev ingestion token as an environment variable:
-
-```bash
-export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
-```
-
-**Note:** In production environments, the token should be stored in a secure secret management system (such as AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, or your cloud provider's secret management service) and injected into the environment through your container orchestrator's workload definition or service configuration.
-
 ### Configuration Options
-
-The processor supports functional options for configuration:
 
 ```go
 processor := telemetry.NewProcessor(
@@ -120,42 +147,289 @@ processor := telemetry.NewProcessor(
 )
 ```
 
-## What it captures
+---
 
-This integration automatically captures:
+## Collector Exporter
 
-- **HTTP Routes** - API endpoints and their usage patterns
-- **Database Operations** - SQL queries with table operations analysis
-- **Service Dependencies** - HTTP client calls to external services
-- **Performance Metrics** - Request durations, response codes, error rates
-- **Service Architecture** - Automatically maps your service relationships
+The Collector Exporter runs in the OpenTelemetry Collector for centralized telemetry processing.
 
-## Requirements
+### Architecture
 
-- Go 1.23+
-- OpenTelemetry SDK for Go
+```
+┌─────────────┐     ┌─────────────┐     ┌──────────────┐     ┌──────────────┐
+│ Go App      │────▶│             │     │              │     │              │
+├─────────────┤OTLP │             │     │              │     │              │
+│ Node.js App │────▶│  Collector  │────▶│ comprehend   │────▶│ comprehend   │
+├─────────────┤     │             │     │ Exporter     │     │ .dev         │
+│ Python App  │────▶│             │     │              │     │              │
+└─────────────┘     └─────────────┘     └──────────────┘     └──────────────┘
+```
+
+### Building a Custom Collector
+
+To use the comprehend.dev exporter, you need to build a custom OpenTelemetry Collector.
+
+#### 1. Create a new directory
+
+```bash
+mkdir my-otel-collector
+cd my-otel-collector
+```
+
+#### 2. Initialize Go module
+
+```bash
+go mod init my-otel-collector
+```
+
+#### 3. Create main.go
+
+```go
+package main
+
+import (
+	"log"
+
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/otelcol"
+
+	comprehendexporter "github.com/comprehend-dev/sdks/telemetry-go/collector"
+)
+
+func main() {
+	factories, err := components()
+	if err != nil {
+		log.Fatalf("failed to build components: %v", err)
+	}
+
+	info := component.BuildInfo{
+		Command:     "my-otel-collector",
+		Description: "Custom OpenTelemetry Collector with comprehend.dev exporter",
+		Version:     "1.0.0",
+	}
+
+	if err := run(otelcol.CollectorSettings{BuildInfo: info, Factories: factories}); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func components() (otelcol.Factories, error) {
+	var err error
+	factories := otelcol.Factories{}
+
+	// Add default components
+	factories.Receivers, err = otelcol.ReceiversFactories()
+	if err != nil {
+		return otelcol.Factories{}, err
+	}
+
+	factories.Processors, err = otelcol.ProcessorsFactories()
+	if err != nil {
+		return otelcol.Factories{}, err
+	}
+
+	// Add default exporters
+	factories.Exporters, err = otelcol.ExportersFactories()
+	if err != nil {
+		return otelcol.Factories{}, err
+	}
+
+	// Add comprehend.dev exporter
+	factories.Exporters[comprehendexporter.TypeStr] = comprehendexporter.NewFactory()
+
+	factories.Extensions, err = otelcol.ExtensionsFactories()
+	if err != nil {
+		return otelcol.Factories{}, err
+	}
+
+	return factories, nil
+}
+
+func run(params otelcol.CollectorSettings) error {
+	cmd := otelcol.NewCommand(params)
+	return cmd.Execute()
+}
+```
+
+#### 4. Build the collector
+
+```bash
+go mod tidy
+go build -o my-otel-collector
+```
+
+### Collector Configuration
+
+Create a `config.yaml` file:
+
+```yaml
+receivers:
+  # OTLP receiver for receiving traces from applications
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Batch processor to reduce number of outgoing requests
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  # comprehend.dev exporter
+  comprehenddev:
+    organization: "your-org"
+    token: "${env:COMPREHEND_TOKEN}"
+
+  # Optional: Logging exporter for debugging
+  logging:
+    verbosity: normal
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [comprehenddev]
+```
+
+See [collector/example-config.yaml](./collector/example-config.yaml) for a complete example with comments.
+
+### Run the Collector
+
+```bash
+export COMPREHEND_TOKEN="your-token-here"
+./my-otel-collector --config=config.yaml
+```
+
+### Sending Data to the Collector
+
+Configure your applications to send telemetry to the collector:
+
+#### Go Application
+
+```go
+import (
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+)
+
+exporter, _ := otlptracegrpc.New(
+	context.Background(),
+	otlptracegrpc.WithEndpoint("localhost:4317"),
+	otlptracegrpc.WithInsecure(),
+)
+
+tp := sdktrace.NewTracerProvider(
+	sdktrace.WithBatcher(exporter),
+)
+otel.SetTracerProvider(tp)
+```
+
+#### Node.js Application
+
+```javascript
+const { NodeSDK } = require('@opentelemetry/sdk-node');
+const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-grpc');
+
+const sdk = new NodeSDK({
+  traceExporter: new OTLPTraceExporter({
+    url: 'http://localhost:4317',
+  }),
+});
+
+sdk.start();
+```
+
+#### Python Application
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+trace.set_tracer_provider(TracerProvider())
+otlp_exporter = OTLPSpanExporter(endpoint="localhost:4317", insecure=True)
+trace.get_tracer_provider().add_span_processor(
+    BatchSpanProcessor(otlp_exporter)
+)
+```
+
+---
+
+## What It Captures
+
+Both the SDK SpanProcessor and Collector Exporter automatically capture:
+
+### Service Discovery
+- Service name, namespace, and environment
+- Automatic hash-based deduplication
+
+### HTTP Observability
+- **Server routes** - Method + route pattern (e.g., `GET /api/users/:id`)
+- **Client requests** - Protocol, host, port
+- Request/response metrics (status codes, sizes)
+- Error tracking
+
+### Database Observability
+- **Connections** - Database system, host, port, database name
+- **SQL queries** - Automatic analysis and normalization
+- **Table operations** - Detects SELECT, INSERT, UPDATE, DELETE
+- Query performance metrics
+
+### SQL Query Analysis
+
+The SDK includes sophisticated SQL analysis:
+
+- **Query normalization** - Reduces cardinality for better grouping
+- **IN clause collapse** - `IN (1,2,3)` → `IN (?)`
+- **VALUES collapse** - Multiple value tuples collapsed to single placeholder
+- **CTE detection** - Identifies and excludes Common Table Expressions
+- **JOIN analysis** - Tracks tables involved in joins
+- **Quoted identifier handling** - Supports double quotes, backticks, and brackets
+
+**Example:**
+```sql
+-- Original query
+INSERT INTO users (name, email) VALUES ('Alice', 'a@ex.com'), ('Bob', 'b@ex.com');
+
+-- Normalized for grouping
+INSERT INTO users (name, email) VALUES (?, ?);
+```
+
+---
 
 ## Framework Support
 
-Works with any Go framework that supports OpenTelemetry instrumentation:
+Works with any framework that supports OpenTelemetry instrumentation:
 
-- **HTTP Frameworks:**
-  - net/http (standard library)
-  - Gin
-  - Echo
-  - Chi
-  - Fiber
-  - Gorilla Mux
+### HTTP Frameworks
+- net/http (standard library)
+- Gin
+- Echo
+- Chi
+- Fiber
+- Gorilla Mux
 
-- **Database Drivers:**
-  - database/sql (PostgreSQL, MySQL, SQLite, etc.)
-  - pgx (PostgreSQL)
-  - GORM
-  - sqlx
+### Database Drivers
+- database/sql (PostgreSQL, MySQL, SQLite, etc.)
+- pgx (PostgreSQL)
+- GORM
+- sqlx
 
-## Example with Popular Frameworks
+### Examples
 
-### Gin Web Framework
+#### Gin Web Framework
 
 ```go
 import (
@@ -164,7 +438,7 @@ import (
 )
 
 func main() {
-	// ... OpenTelemetry setup with Comprehend.dev processor ...
+	// ... OpenTelemetry setup ...
 
 	r := gin.Default()
 	r.Use(otelgin.Middleware("my-service"))
@@ -177,7 +451,7 @@ func main() {
 }
 ```
 
-### Database with sqlx
+#### Database with sqlx
 
 ```go
 import (
@@ -186,7 +460,7 @@ import (
 )
 
 func main() {
-	// ... OpenTelemetry setup with Comprehend.dev processor ...
+	// ... OpenTelemetry setup ...
 
 	db, err := otelsql.Open("postgres", "postgres://user:pass@localhost/dbname")
 	if err != nil {
@@ -198,15 +472,57 @@ func main() {
 }
 ```
 
+---
+
+## Requirements
+
+- Go 1.23+
+- OpenTelemetry SDK for Go
+
+---
+
+## Configuration
+
+### Environment Variables
+
+Set your comprehend.dev ingestion token as an environment variable:
+
+```bash
+export COMPREHEND_INGESTION_TOKEN=your-ingestion-token-here
+```
+
+**Production Note:** In production, store tokens in a secure secret management system (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault, Kubernetes Secrets, etc.) and inject through your orchestrator's configuration.
+
+---
+
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for development setup, testing instructions, and release procedures.
+
+### Running Tests
+
+```bash
+go test ./...
+```
+
+### Test Coverage
+
+```bash
+go test -cover ./...
+```
+
+---
+
 ## Learn More
 
 - Visit [comprehend.dev](https://comprehend.dev) for documentation and to get your ingestion token
 - [OpenTelemetry Go Documentation](https://opentelemetry.io/docs/languages/go/)
+- [OpenTelemetry Collector Documentation](https://opentelemetry.io/docs/collector/)
 
-## Development
+---
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for development setup and testing instructions.
+## Support
 
-## License
-
-[Your License Here]
+For questions or issues:
+- File an issue on GitHub
+- Contact support at support@comprehend.dev

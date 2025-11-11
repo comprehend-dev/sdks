@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -111,7 +109,7 @@ type Processor struct {
 	observationsSeq       int
 }
 
-// NewProcessor creates a new Comprehend.dev span processor
+// NewProcessor creates a new comprehend.dev span processor
 func NewProcessor(organization, token string, opts ...ProcessorOption) *Processor {
 	p := &Processor{
 		observedServices:     []observedService{},
@@ -183,22 +181,17 @@ func (p *Processor) ForceFlush(ctx context.Context) error {
 }
 
 func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
-	resource := s.Resource()
-	attrs := resource.Attributes()
-
-	name := getStringAttributeFromSet(attrs, "service.name")
-	if name == "" {
+	// Extract service info using span analyzer
+	serviceInfo := ExtractServiceInfo(s)
+	if serviceInfo == nil {
 		return nil
 	}
-
-	namespace := getStringAttributeFromSet(attrs, "service.namespace")
-	environment := getStringAttributeFromSet(attrs, "deployment.environment")
 
 	p.mu.RLock()
 	// Look for existing service
 	for i := range p.observedServices {
 		svc := &p.observedServices[i]
-		if svc.name == name && svc.namespace == namespace && svc.environment == environment {
+		if svc.hash == serviceInfo.Hash {
 			p.mu.RUnlock()
 			return svc
 		}
@@ -212,19 +205,16 @@ func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
 	// Double-check after acquiring write lock
 	for i := range p.observedServices {
 		svc := &p.observedServices[i]
-		if svc.name == name && svc.namespace == namespace && svc.environment == environment {
+		if svc.hash == serviceInfo.Hash {
 			return svc
 		}
 	}
 
-	idString := fmt.Sprintf("service:%s:%s:%s", name, namespace, environment)
-	hash := hashIDString(idString)
-
 	newService := observedService{
-		name:        name,
-		namespace:   namespace,
-		environment: environment,
-		hash:        hash,
+		name:        serviceInfo.Name,
+		namespace:   serviceInfo.Namespace,
+		environment: serviceInfo.Environment,
+		hash:        serviceInfo.Hash,
 		httpRoutes:  []observedHTTPRoute{},
 	}
 	p.observedServices = append(p.observedServices, newService)
@@ -233,14 +223,14 @@ func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
 	msg := &NewObservedServiceMessage{
 		Event: "new-entity",
 		Type:  "service",
-		Hash:  hash,
-		Name:  name,
+		Hash:  serviceInfo.Hash,
+		Name:  serviceInfo.Name,
 	}
-	if namespace != "" {
-		msg.Namespace = &namespace
+	if serviceInfo.Namespace != "" {
+		msg.Namespace = &serviceInfo.Namespace
 	}
-	if environment != "" {
-		msg.Environment = &environment
+	if serviceInfo.Environment != "" {
+		msg.Environment = &serviceInfo.Environment
 	}
 	p.ingestMessage(msg)
 
@@ -284,55 +274,11 @@ func (p *Processor) processHTTPRoute(service *observedService, route, method str
 		p.mu.Lock()
 	}
 
+	routeHash := observedRoute.hash
 	p.mu.Unlock()
 
-	// Extract path
-	attrs := s.Attributes()
-	path := extractHTTPPath(attrs)
-
-	// Build observation
-	status := int(getInt64Attribute(attrs, "http.status_code"))
-	if status == 0 {
-		status = 200 // Default
-	}
-	duration := spanDurationToHrTime(s)
-	timestamp := spanStartTimeToHrTime(s)
-
-	obs := &HttpServerObservation{
-		Type:      "http-server",
-		Subject:   observedRoute.hash,
-		Timestamp: timestamp,
-		Path:      path,
-		Status:    status,
-		Duration:  duration,
-	}
-
-	// Optional fields
-	if httpVersion := getStringAttribute(attrs, "http.flavor"); httpVersion != "" {
-		obs.HttpVersion = &httpVersion
-	}
-	if userAgent := getStringAttribute(attrs, "http.user_agent"); userAgent != "" {
-		obs.UserAgent = &userAgent
-	}
-	if reqBytes := getInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
-		obs.RequestBytes = &reqBytes
-	}
-	if respBytes := getInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
-		obs.ResponseBytes = &respBytes
-	}
-
-	// Extract error info
-	if errMsg, errType, stack := extractErrorInfo(s); errMsg != "" || errType != "" || stack != "" {
-		if errMsg != "" {
-			obs.ErrorMessage = &errMsg
-		}
-		if errType != "" {
-			obs.ErrorType = &errType
-		}
-		if stack != "" {
-			obs.Stack = &stack
-		}
-	}
+	// Create observation using span analyzer
+	obs := CreateHTTPServerObservation(s, routeHash)
 
 	p.ingestMessage(&ObservationMessage{
 		Event:        "observations",
@@ -342,25 +288,11 @@ func (p *Processor) processHTTPRoute(service *observedService, route, method str
 }
 
 func (p *Processor) processHttpRequest(currentService *observedService, urlStr string, s sdktrace.ReadOnlySpan) {
-	parsed, err := url.Parse(urlStr)
-	if err != nil {
+	// Extract HTTP client info using span analyzer
+	clientInfo := ExtractHTTPClientInfo(s)
+	if clientInfo == nil {
 		return
 	}
-
-	protocol := strings.TrimSuffix(parsed.Scheme, ":")
-	host := parsed.Hostname()
-	port := parsed.Port()
-	if port == "" {
-		if protocol == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	portNum, _ := strconv.Atoi(port)
-
-	idString := fmt.Sprintf("http-service:%s:%s:%d", protocol, host, portNum)
-	hash := hashIDString(idString)
 
 	p.mu.Lock()
 
@@ -368,7 +300,7 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 	var httpSvc *observedHttpService
 	for i := range p.observedHttpServices {
 		svc := &p.observedHttpServices[i]
-		if svc.protocol == protocol && svc.host == host && svc.port == portNum {
+		if svc.hash == clientInfo.Hash {
 			httpSvc = svc
 			break
 		}
@@ -376,10 +308,10 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 
 	if httpSvc == nil {
 		newSvc := observedHttpService{
-			protocol: protocol,
-			host:     host,
-			port:     portNum,
-			hash:     hash,
+			protocol: clientInfo.Protocol,
+			host:     clientInfo.Host,
+			port:     clientInfo.Port,
+			hash:     clientInfo.Hash,
 		}
 		p.observedHttpServices = append(p.observedHttpServices, newSvc)
 		httpSvc = &p.observedHttpServices[len(p.observedHttpServices)-1]
@@ -387,10 +319,10 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 		msg := &NewObservedHttpServiceMessage{
 			Event:    "new-entity",
 			Type:     "http-service",
-			Hash:     hash,
-			Protocol: protocol,
-			Host:     host,
-			Port:     portNum,
+			Hash:     clientInfo.Hash,
+			Protocol: clientInfo.Protocol,
+			Host:     clientInfo.Host,
+			Port:     clientInfo.Port,
 		}
 		p.mu.Unlock()
 		p.ingestMessage(msg)
@@ -419,8 +351,9 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 	reqHash := interactions.httpRequest.hash
 	p.mu.Unlock()
 
-	// Build observation
+	// Extract path and method
 	attrs := s.Attributes()
+	parsed, _ := url.Parse(urlStr)
 	path := parsed.Path
 	if path == "" {
 		path = "/"
@@ -430,45 +363,8 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 		return
 	}
 
-	duration := spanDurationToHrTime(s)
-	timestamp := spanStartTimeToHrTime(s)
-
-	obs := &HttpClientObservation{
-		Type:      "http-client",
-		Subject:   reqHash,
-		Timestamp: timestamp,
-		Path:      path,
-		Method:    method,
-		Duration:  duration,
-	}
-
-	// Optional fields
-	if status := getInt64Attribute(attrs, "http.status_code"); status > 0 {
-		statusInt := int(status)
-		obs.Status = &statusInt
-	}
-	if httpVersion := getStringAttribute(attrs, "http.flavor"); httpVersion != "" {
-		obs.HttpVersion = &httpVersion
-	}
-	if reqBytes := getInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
-		obs.RequestBytes = &reqBytes
-	}
-	if respBytes := getInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
-		obs.ResponseBytes = &respBytes
-	}
-
-	// Extract error info
-	if errMsg, errType, stack := extractErrorInfo(s); errMsg != "" || errType != "" || stack != "" {
-		if errMsg != "" {
-			obs.ErrorMessage = &errMsg
-		}
-		if errType != "" {
-			obs.ErrorType = &errType
-		}
-		if stack != "" {
-			obs.Stack = &stack
-		}
-	}
+	// Create observation using span analyzer
+	obs := CreateHTTPClientObservation(s, reqHash, path, method)
 
 	p.ingestMessage(&ObservationMessage{
 		Event:        "observations",
@@ -478,56 +374,30 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 }
 
 func (p *Processor) processDatabaseOperation(currentService *observedService, s sdktrace.ReadOnlySpan) {
-	attrs := s.Attributes()
-	system := getStringAttribute(attrs, "db.system")
-
-	// Parse connection string
-	rawConnection := getStringAttribute(attrs, "db.connection_string")
-	var parsed *databaseConnectionInfo
-	if rawConnection != "" {
-		parsed = parseDatabaseConnectionString(rawConnection)
-	} else {
-		parsed = &databaseConnectionInfo{
-			scrubbed: "",
-			user:     "",
-			host:     getStringAttribute(attrs, "net.peer.name"),
-			port:     "",
-			name:     getStringAttribute(attrs, "db.name"),
-		}
-		if parsed.host == "" {
-			parsed.host = getStringAttribute(attrs, "net.peer.ip")
-		}
-		if peerPort := getInt64Attribute(attrs, "net.peer.port"); peerPort > 0 {
-			parsed.port = fmt.Sprintf("%d", peerPort)
-		}
+	// Extract database info using span analyzer
+	dbInfo := ExtractDatabaseInfo(s)
+	if dbInfo == nil {
+		return
 	}
-
-	// Find or create database
-	dbHash := hashIDString(fmt.Sprintf("database:%s:%s:%s:%s", system, parsed.host, parsed.port, parsed.name))
 
 	p.mu.Lock()
 
 	var observedDB *observedDatabase
 	for i := range p.observedDatabases {
-		if p.observedDatabases[i].hash == dbHash {
+		if p.observedDatabases[i].hash == dbInfo.Hash {
 			observedDB = &p.observedDatabases[i]
 			break
 		}
 	}
 
 	if observedDB == nil {
-		portNum := 0
-		if parsed.port != "" {
-			portNum, _ = strconv.Atoi(parsed.port)
-		}
-
 		newDB := observedDatabase{
-			system:     system,
-			host:       parsed.host,
-			port:       portNum,
-			name:       parsed.name,
-			connection: parsed.scrubbed,
-			hash:       dbHash,
+			system:     dbInfo.System,
+			host:       dbInfo.Host,
+			port:       dbInfo.Port,
+			name:       dbInfo.Name,
+			connection: dbInfo.Connection,
+			hash:       dbInfo.Hash,
 		}
 		p.observedDatabases = append(p.observedDatabases, newDB)
 		observedDB = &p.observedDatabases[len(p.observedDatabases)-1]
@@ -535,17 +405,17 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 		msg := &NewObservedDatabaseMessage{
 			Event:  "new-entity",
 			Type:   "database",
-			Hash:   dbHash,
-			System: system,
+			Hash:   dbInfo.Hash,
+			System: dbInfo.System,
 		}
-		if parsed.name != "" {
-			msg.Name = &parsed.name
+		if dbInfo.Name != "" {
+			msg.Name = &dbInfo.Name
 		}
-		if parsed.host != "" {
-			msg.Host = &parsed.host
+		if dbInfo.Host != "" {
+			msg.Host = &dbInfo.Host
 		}
-		if portNum > 0 {
-			msg.Port = &portNum
+		if dbInfo.Port > 0 {
+			msg.Port = &dbInfo.Port
 		}
 		p.mu.Unlock()
 		p.ingestMessage(msg)
@@ -556,18 +426,18 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 	interactions := p.getInteractions(currentService.hash, observedDB.hash)
 	var connectionInteraction *observedDatabaseConnection
 	for i := range interactions.dbConnections {
-		if interactions.dbConnections[i].connection == parsed.scrubbed && interactions.dbConnections[i].user == parsed.user {
+		if interactions.dbConnections[i].connection == dbInfo.Connection && interactions.dbConnections[i].user == dbInfo.User {
 			connectionInteraction = &interactions.dbConnections[i]
 			break
 		}
 	}
 
 	if connectionInteraction == nil {
-		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s:%s", currentService.hash, observedDB.hash, parsed.scrubbed, parsed.user))
+		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s:%s", currentService.hash, observedDB.hash, dbInfo.Connection, dbInfo.User))
 		newConn := observedDatabaseConnection{
 			hash:       connHash,
-			connection: parsed.scrubbed,
-			user:       parsed.user,
+			connection: dbInfo.Connection,
+			user:       dbInfo.User,
 		}
 		interactions.dbConnections = append(interactions.dbConnections, newConn)
 		connectionInteraction = &interactions.dbConnections[len(interactions.dbConnections)-1]
@@ -579,11 +449,11 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 			From:  currentService.hash,
 			To:    observedDB.hash,
 		}
-		if parsed.scrubbed != "" {
-			msg.Connection = &parsed.scrubbed
+		if dbInfo.Connection != "" {
+			msg.Connection = &dbInfo.Connection
 		}
-		if parsed.user != "" {
-			msg.User = &parsed.user
+		if dbInfo.User != "" {
+			msg.User = &dbInfo.User
 		}
 		p.mu.Unlock()
 		p.ingestMessage(msg)
@@ -593,10 +463,9 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 	p.mu.Unlock()
 
 	// Process SQL query if applicable
-	if sqlDbSystems[system] {
-		statement := getStringAttribute(attrs, "db.statement")
-		if statement != "" {
-			p.processSQLQuery(currentService, observedDB, statement, s)
+	if sqlDbSystems[dbInfo.System] {
+		if dbInfo.Statement != "" {
+			p.processSQLQuery(currentService, observedDB, dbInfo.Statement, s)
 		}
 	}
 }
@@ -655,37 +524,8 @@ func (p *Processor) processSQLQuery(service *observedService, db *observedDataba
 	queryHash := queryInteraction.hash
 	p.mu.Unlock()
 
-	// Build observation
-	attrs := s.Attributes()
-	duration := spanDurationToHrTime(s)
-	timestamp := spanStartTimeToHrTime(s)
-
-	obs := &DatabaseQueryObservation{
-		Type:      "db-query",
-		Subject:   queryHash,
-		Timestamp: timestamp,
-		Duration:  duration,
-	}
-
-	// Optional fields
-	if returnedRows := getInt64Attribute(attrs, "db.response.returned_rows"); returnedRows > 0 {
-		obs.ReturnedRows = &returnedRows
-	} else if sqlRows := getInt64Attribute(attrs, "db.sql.rows"); sqlRows > 0 {
-		obs.ReturnedRows = &sqlRows
-	}
-
-	// Extract error info
-	if errMsg, errType, stack := extractErrorInfo(s); errMsg != "" || errType != "" || stack != "" {
-		if errMsg != "" {
-			obs.ErrorMessage = &errMsg
-		}
-		if errType != "" {
-			obs.ErrorType = &errType
-		}
-		if stack != "" {
-			obs.Stack = &stack
-		}
-	}
+	// Create observation using span analyzer
+	obs := CreateDatabaseQueryObservation(s, queryHash)
 
 	p.ingestMessage(&ObservationMessage{
 		Event:        "observations",
@@ -810,75 +650,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		port:     port,
 		name:     name,
 	}
-}
-
-func extractErrorInfo(s sdktrace.ReadOnlySpan) (message, errorType, stack string) {
-	// Try to extract from exception event first
-	for _, event := range s.Events() {
-		if event.Name == "exception" {
-			for _, attr := range event.Attributes {
-				if attr.Key == "exception.message" {
-					message = attr.Value.AsString()
-				} else if attr.Key == "exception.type" {
-					errorType = attr.Value.AsString()
-				} else if attr.Key == "exception.stacktrace" {
-					stack = attr.Value.AsString()
-				}
-			}
-			if message != "" || errorType != "" || stack != "" {
-				return
-			}
-		}
-	}
-
-	// Fallback to span attributes
-	attrs := s.Attributes()
-	isError := s.Status().Code == codes.Error
-
-	message = getStringAttribute(attrs, "exception.message")
-	if message == "" {
-		message = getStringAttribute(attrs, "http.error_message")
-	}
-	if message == "" {
-		message = getStringAttribute(attrs, "db.response.status_code")
-	}
-	if message == "" && isError {
-		message = getStringAttribute(attrs, "otel.status_description")
-	}
-	if message == "" && isError {
-		message = s.Status().Description
-	}
-
-	errorType = getStringAttribute(attrs, "exception.type")
-	if errorType == "" {
-		errorType = getStringAttribute(attrs, "error.type")
-	}
-	if errorType == "" {
-		errorType = getStringAttribute(attrs, "http.error_name")
-	}
-
-	stack = getStringAttribute(attrs, "exception.stacktrace")
-
-	return
-}
-
-func extractHTTPPath(attrs []attribute.KeyValue) string {
-	// Try http.target first
-	if target := getStringAttribute(attrs, "http.target"); target != "" {
-		if parsed, err := url.Parse(target); err == nil {
-			return parsed.Path
-		}
-		return target
-	}
-
-	// Try http.url
-	if urlStr := getStringAttribute(attrs, "http.url"); urlStr != "" {
-		if parsed, err := url.Parse(urlStr); err == nil {
-			return parsed.Path
-		}
-	}
-
-	return "/"
 }
 
 func getTablesWithOperation(tableOps map[string][]string, operation string) []string {

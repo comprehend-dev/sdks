@@ -1,0 +1,82 @@
+# Example OpenTelemetry Collector configuration with comprehend.dev exporter
+#
+# To use this configuration:
+# 1. Replace "your-org" with your comprehend.dev organization name
+# 2. Set the COMPREHEND_TOKEN environment variable with your token
+# 3. Run: ./my-otel-collector --config=example-config.yaml
+
+receivers:
+  # OTLP receiver for receiving traces from applications
+  otlp:
+    protocols:
+      # gRPC endpoint (default port 4317)
+      grpc:
+        endpoint: 0.0.0.0:4317
+      # HTTP endpoint (default port 4318)
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Batch processor to reduce number of outgoing requests
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # Optional: Resource processor to add/modify resource attributes
+  # resource:
+  #   attributes:
+  #     - key: deployment.environment
+  #       value: production
+  #       action: upsert
+
+exporters:
+  # comprehend.dev exporter
+  comprehenddev:
+    organization: "your-org"  # Replace with your organization name
+    token: "${env:COMPREHEND_TOKEN}"  # Uses COMPREHEND_TOKEN environment variable
+    # endpoint: "wss://ingestion.comprehend.dev"  # Optional, uses default if not specified
+
+  # Optional: Logging exporter for debugging
+  logging:
+    verbosity: normal  # Options: basic, normal, detailed
+
+  # Optional: File exporter for local debugging
+  # file:
+  #   path: ./traces.json
+
+extensions:
+  # Health check extension
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+  # Performance profiler (optional, for debugging)
+  # pprof:
+  #   endpoint: 0.0.0.0:1777
+
+  # Zpages extension (optional, for debugging)
+  # zpages:
+  #   endpoint: 0.0.0.0:55679
+
+service:
+  extensions: [health_check]
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [comprehenddev]
+
+    # Uncomment to also log traces for debugging
+    # traces/debug:
+    #   receivers: [otlp]
+    #   processors: [batch]
+    #   exporters: [logging]
+
+  # Telemetry configuration for the collector itself
+  telemetry:
+    logs:
+      level: info  # Options: debug, info, warn, error
+    metrics:
+      level: normal  # Options: none, basic, normal, detailed
+      address: 0.0.0.0:8888
