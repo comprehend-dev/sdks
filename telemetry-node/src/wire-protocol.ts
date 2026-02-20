@@ -1,20 +1,61 @@
-import {HrTime} from "@opentelemetry/api";
+export type HrTime = [number, number]; // [seconds, nanoseconds]
 
-export type ObservationInputMessage = InitMessage | NewObservedEntityMessage | NewObservedInteractionMessage | ObservationMessage;
-export type ObservationOutputMessage = InitAck | ObservedAck | ObservationsAck;
+export type ObservationInputMessage = InitMessage | StartProcessContextMessage | EndContextMessage
+                                      | NewObservedEntityMessage | NewObservedInteractionMessage
+                                      | ObservationMessage | TimeSeriesMetricsMessage | CumulativeMetricsMessage
+                                      | TraceSpansMessage | DatabaseQueryMessage;
+export type ObservationOutputMessage = InitAck | ContextAck | CustomMetricChange | ObservedAck | ObservationsAck
+                                       | TimeSeriesMetricsAck | CumulativeMetricsAck | TraceSpansAck
+                                       | DatabaseQueryAck;
 
+
+// Initialization
 
 export interface InitMessage {
     event: "init";
-    protocolVersion: 1;
+    protocolVersion: 2;
     token: string;
 }
 
+export interface InitAck {
+    type: "ack-authorized";
+    customMetrics: CustomMetricSpecification[];
+}
+
+
+// Contexts
+
+export interface StartProcessContextMessage {
+    event: "context-start";
+    seq: number;
+    timestamp: HrTime;
+    ingestionId: string;
+    type: "process";
+    serviceEntityHash: string;
+    resources: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface EndContextMessage {
+    event: "context-end";
+    seq: number;
+    timestamp: HrTime;
+    ingestionId: string;
+}
+
+export interface ContextAck {
+    type: "ack-context";
+    seq: number;
+}
+
+
+// Observed entities
 
 export interface NewObservedEntityMessage {
     event: "new-entity";
-    type: string;
     hash: string;
+    type: string;
 }
 
 export interface NewObservedServiceMessage extends NewObservedEntityMessage {
@@ -46,13 +87,20 @@ export interface NewObservedHttpServiceMessage extends NewObservedEntityMessage 
     port: number;
 }
 
+export interface ObservedAck {
+    type: "ack-observed";
+    hash: string;
+}
+
+
+// Observed interactions
 
 export interface NewObservedInteractionMessage {
     event: "new-interaction";
-    type: string;
     hash: string;
     from: string;
     to: string;
+    type: string;
 }
 
 export interface NewObservedHttpRequestMessage extends NewObservedInteractionMessage {
@@ -65,15 +113,8 @@ export interface NewObservedDatabaseConnectionMessage extends NewObservedInterac
     user?: string;
 }
 
-export interface NewObservedDatabaseQueryMessage extends NewObservedInteractionMessage {
-    type: "db-query";
-    query: string;
-    selects?: string[];
-    inserts?: string[];
-    updates?: string[];
-    deletes?: string[];
-}
 
+// Observations
 
 export interface ObservationMessage {
     event: "observations";
@@ -81,16 +122,20 @@ export interface ObservationMessage {
     observations: Array<Observation>;
 }
 
-export interface Observation {
-    type: string;
-    subject: string; // Hash of the entity or interaction the observation relates to
+export type Observation = HttpClientObservation | HttpServerObservation | CustomObservation;
+
+interface BaseObservation {
+    subject: string;
+    spanId: string;
+    traceId: string;
     timestamp: HrTime;
     errorMessage?: string;
     errorType?: string;
     stack?: string;
+    type: string;
 }
 
-export interface HttpClientObservation extends Observation {
+export interface HttpClientObservation extends BaseObservation {
     type: "http-client";
     path: string;
     method: string;
@@ -101,7 +146,7 @@ export interface HttpClientObservation extends Observation {
     responseBytes?: number;
 }
 
-export interface HttpServerObservation extends Observation {
+export interface HttpServerObservation extends BaseObservation {
     type: "http-server";
     path: string;
     status: number;
@@ -112,23 +157,151 @@ export interface HttpServerObservation extends Observation {
     userAgent?: string;
 }
 
-export interface DatabaseQueryObservation extends Observation {
-    type: "db-query";
-    duration: HrTime;
-    returnedRows?: number;
-}
+export type AttributeType = string | number | boolean;
 
-
-export interface InitAck {
-    type: "ack-authorized";
-}
-
-export interface ObservedAck {
-    type: "ack-observed";
-    hash: string;
+export interface CustomObservation extends BaseObservation {
+    type: "custom";
+    id: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
 }
 
 export interface ObservationsAck {
     type: "ack-observations";
     seq: number;
 }
+
+
+// Time series metrics
+
+export interface TimeSeriesMetricsMessage {
+    event: "timeseries";
+    seq: number;
+    data: TimeSeriesDataPoint[];
+}
+
+export interface TimeSeriesDataPoint {
+    subject: string;
+    type: string;
+    timestamp: HrTime;
+    value: number;
+    unit: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface TimeSeriesMetricsAck {
+    type: "ack-timeseries";
+    seq: number;
+}
+
+
+// Cumulative metrics
+
+export interface CumulativeMetricsMessage {
+    event: "cumulative";
+    seq: number;
+    data: CumulativeDataPoint[];
+}
+
+export interface CumulativeDataPoint {
+    subject: string;
+    type: string;
+    timestamp: HrTime;
+    value: number;
+    unit: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface CumulativeMetricsAck {
+    type: "ack-cumulative";
+    seq: number;
+}
+
+
+// Trace spans
+
+export interface TraceSpansMessage {
+    event: "tracespans";
+    seq: number;
+    data: TraceSpan[];
+}
+
+export interface TraceSpan {
+    trace: string;
+    span: string;
+    parent: string;
+    name: string;
+    timestamp: HrTime;
+}
+
+export interface TraceSpansAck {
+    type: "ack-tracespans";
+    seq: number;
+}
+
+
+// Database query
+
+export interface DatabaseQueryMessage {
+    event: "db-query";
+    seq: number;
+    query: string;
+    from: string;
+    to: string;
+    timestamp: HrTime;
+    duration: HrTime;
+    errorMessage?: string;
+    errorType?: string;
+    stack?: string;
+    returnedRows?: number;
+}
+
+export interface DatabaseQueryAck {
+    type: "ack-db-query";
+    seq: number;
+}
+
+
+// Custom metrics
+
+export interface CustomMetricChange {
+    type: "custom-metric-change";
+    customMetrics: CustomMetricSpecification[];
+}
+
+export type CustomMetricSpecification = CustomCumulativeMetricSpecification | CustomTimeSeriesMetricSpecification |
+                                        CustomSpanObservationSpecification;
+
+export interface CustomCumulativeMetricSpecification {
+    type: "cumulative";
+    id: string;
+    attributes: string[];
+    subject: string;
+}
+
+export interface CustomTimeSeriesMetricSpecification {
+    type: "timeseries";
+    id: string;
+    attributes: string[];
+    subject: string;
+}
+
+export interface CustomSpanObservationSpecification {
+    type: "span";
+    rule: SpanMatcherRule;
+    subject: string;
+}
+
+export type SpanMatcherRule =
+    | { kind: "type", value: "client" | "server" | "internal" }
+    | { kind: "attribute-present", key: string }
+    | { kind: "attribute-absent", key: string }
+    | { kind: "attribute-equals", key: string, value: string }
+    | { kind: "attribute-not-equals", key: string, value: string }
+    | { kind: "all", rules: SpanMatcherRule[] }
+    | { kind: "any", rules: SpanMatcherRule[] };

@@ -1,6 +1,6 @@
 # @comprehend/telemetry-node
 
-OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Node.js application's architecture and performance.
+OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Node.js application's architecture, performance, and runtime metrics.
 
 ## Installation
 
@@ -15,29 +15,33 @@ npm install @comprehend/telemetry-node
 If you don't have OpenTelemetry set up yet, here's a complete setup:
 
 ```bash
-npm install @comprehend/telemetry-node @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node
+npm install @comprehend/telemetry-node @opentelemetry/sdk-node @opentelemetry/sdk-metrics @opentelemetry/auto-instrumentations-node
 ```
 
 ```typescript
+import { ComprehendSDK } from '@comprehend/telemetry-node';
 import { NodeSDK } from '@opentelemetry/sdk-node';
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
+import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { Resource } from '@opentelemetry/resources';
-import { ComprehendDevSpanProcessor } from '@comprehend/telemetry-node';
+import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 
-// Set up OpenTelemetry with your service information
+const comprehend = new ComprehendSDK({
+    organization: 'your-org',
+    token: process.env.COMPREHEND_SDK_TOKEN!,
+    debug: true  // Optional: enable debug logging (or pass a custom logger function)
+});
+
 const sdk = new NodeSDK({
     resource: new Resource({
         'service.name': 'my-node-service',
         'service.namespace': 'production',
         'deployment.environment': 'prod'
     }),
-    spanProcessors: [
-        new ComprehendDevSpanProcessor({
-            organization: 'your-org',  // Use your organization name
-            token: process.env.COMPREHEND_SDK_TOKEN!,
-            debug: true  // Optional: enable debug logging (or pass a custom logger function)
-        })
-    ],
+    spanProcessors: [comprehend.getSpanProcessor()],
+    metricReader: new PeriodicExportingMetricReader({
+        exporter: comprehend.getMetricsExporter(),
+        exportIntervalMillis: 15000
+    }),
     instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -45,35 +49,54 @@ sdk.start();
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
-    sdk.shutdown().then(() => console.log('Tracing terminated'));
+    sdk.shutdown().then(() => console.log('Telemetry terminated'));
 });
 ```
 
 ### Adding to existing OpenTelemetry setup
 
-If you already have OpenTelemetry configured, simply add the ComprehendDevSpanProcessor to your existing span processors:
+If you already have OpenTelemetry configured, create a `ComprehendSDK` instance and add its processor and exporter:
 
 ```typescript
-import { ComprehendDevSpanProcessor } from '@comprehend/telemetry-node';
+import { ComprehendSDK } from '@comprehend/telemetry-node';
 
-// Add to your existing span processors array
-const comprehendProcessor = new ComprehendDevSpanProcessor({
+const comprehend = new ComprehendSDK({
     organization: 'your-org',
     token: process.env.COMPREHEND_SDK_TOKEN!,
-    debug: false  // Optional
 });
 
-// If using NodeSDK:
+// Add to your NodeSDK config:
 const sdk = new NodeSDK({
     // ... your existing config
     spanProcessors: [
         // ... your existing processors
-        comprehendProcessor
+        comprehend.getSpanProcessor()
+    ],
+    metricReader: new PeriodicExportingMetricReader({
+        exporter: comprehend.getMetricsExporter(),
+        exportIntervalMillis: 15000
+    }),
+});
+```
+
+### Process and runtime metrics
+
+For process-level and V8 runtime metrics (memory usage, event loop delay, GC duration, etc.), include `@opentelemetry/instrumentation-runtime-node` in your instrumentations:
+
+```bash
+npm install @opentelemetry/instrumentation-runtime-node
+```
+
+```typescript
+import { RuntimeNodeInstrumentation } from '@opentelemetry/instrumentation-runtime-node';
+
+const sdk = new NodeSDK({
+    // ...
+    instrumentations: [
+        getNodeAutoInstrumentations(),
+        new RuntimeNodeInstrumentation(),
     ],
 });
-
-// Or if using TracerProvider directly:
-tracerProvider.addSpanProcessor(comprehendProcessor);
 ```
 
 ## Configuration
@@ -91,15 +114,18 @@ export COMPREHEND_SDK_TOKEN=your-token-here
 This integration automatically captures:
 
 - **HTTP Routes** - API endpoints and their usage patterns
-- **Database Operations** - SQL queries with table operations analysis
+- **Database Operations** - SQL queries (analysis done server-side)
 - **Service Dependencies** - HTTP client calls to external services
 - **Performance Metrics** - Request durations, response codes, error rates
 - **Service Architecture** - Automatically maps your service relationships
+- **Trace Spans** - Span identity and parent relationships for connecting observations to traces
+- **Runtime Metrics** - Node.js memory, event loop, and V8 metrics
+- **Custom Metrics** - Server-configured custom metric and span collection
 
 ## Requirements
 
 - Node.js 14+
-- OpenTelemetry SDK (peer dependency)
+- OpenTelemetry SDK (peer dependencies: `@opentelemetry/api`, `@opentelemetry/sdk-trace-base`, `@opentelemetry/sdk-metrics`)
 
 ## Framework Support
 
