@@ -27,7 +27,7 @@ import { WebSocketConnection } from './WebSocketConnection';
  *  - OTel semconv: V8 JS metrics (v8js.memory.heap.*)
  */
 const KNOWN_GAUGE_METRICS = new Set([
-    // Node.js runtime instrumentation metrics
+    // Node.js runtime instrumentation metrics (@opentelemetry/instrumentation-runtime-node)
     'process.runtime.nodejs.memory.heap.total',
     'process.runtime.nodejs.memory.heap.used',
     'process.runtime.nodejs.memory.rss',
@@ -48,12 +48,13 @@ const KNOWN_GAUGE_METRICS = new Set([
     'v8js.memory.heap.used',
     'v8js.memory.heap.space.available_size',
     'v8js.memory.heap.space.physical_size',
+    // Host metrics (@opentelemetry/host-metrics)
+    'process.memory.usage',
 ]);
 
-/** Well-known counter/cumulative metrics from OTel semconv process metrics. */
+/** Well-known counter/cumulative metrics. */
 const KNOWN_CUMULATIVE_METRICS = new Set([
     'process.cpu.time',
-    'process.memory.usage',
     'process.memory.virtual',
 ]);
 
