@@ -99,6 +99,26 @@ const sdk = new NodeSDK({
 });
 ```
 
+### Host metrics (CPU and memory)
+
+For process-level CPU utilization and memory usage, add `@opentelemetry/host-metrics`:
+
+```bash
+npm install @opentelemetry/host-metrics
+```
+
+```typescript
+import { HostMetrics } from '@opentelemetry/host-metrics';
+
+// Start after sdk.start()
+const hostMetrics = new HostMetrics({
+    metricGroups: ['process.cpu', 'process.memory'],
+});
+hostMetrics.start();
+```
+
+This collects `process.cpu.time`, `process.cpu.utilization`, and `process.memory.usage`. The `metricGroups` option limits collection to process-level metrics only, avoiding the overhead of system-wide CPU, memory, and network data gathering.
+
 ## Configuration
 
 Set your comprehend.dev SDK token as an environment variable:
