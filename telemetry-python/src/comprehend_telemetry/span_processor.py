@@ -556,9 +556,9 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         if raw_connection:
             parsed = parse_database_connection_string(raw_connection)
         else:
-            host_attr = attrs.get('net.peer.name') or attrs.get('net.peer.ip')
-            port_attr = attrs.get('net.peer.port')
-            name_attr = attrs.get('db.name')
+            host_attr = attrs.get('server.address') or attrs.get('net.peer.name') or attrs.get('net.peer.ip')
+            port_attr = attrs.get('server.port') or attrs.get('net.peer.port')
+            name_attr = attrs.get('db.namespace') or attrs.get('db.name')
 
             parsed = {
                 'scrubbed': '',

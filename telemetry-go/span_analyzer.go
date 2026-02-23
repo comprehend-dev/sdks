@@ -170,15 +170,23 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 		parsed = &databaseConnectionInfo{
 			scrubbed: "",
 			user:     "",
-			host:     getStringAttribute(attrs, "net.peer.name"),
+			host:     getStringAttribute(attrs, "server.address"),
 			port:     "",
-			name:     getStringAttribute(attrs, "db.name"),
+			name:     getStringAttribute(attrs, "db.namespace"),
+		}
+		if parsed.host == "" {
+			parsed.host = getStringAttribute(attrs, "net.peer.name")
 		}
 		if parsed.host == "" {
 			parsed.host = getStringAttribute(attrs, "net.peer.ip")
 		}
-		if peerPort := getInt64Attribute(attrs, "net.peer.port"); peerPort > 0 {
+		if serverPort := getInt64Attribute(attrs, "server.port"); serverPort > 0 {
+			parsed.port = strconv.FormatInt(serverPort, 10)
+		} else if peerPort := getInt64Attribute(attrs, "net.peer.port"); peerPort > 0 {
 			parsed.port = strconv.FormatInt(peerPort, 10)
+		}
+		if parsed.name == "" {
+			parsed.name = getStringAttribute(attrs, "db.name")
 		}
 	}
 

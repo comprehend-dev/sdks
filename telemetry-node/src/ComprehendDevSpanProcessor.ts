@@ -257,9 +257,9 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             : {
                 scrubbed: '',
                 user: undefined,
-                host: (attrs['net.peer.name'] ?? attrs['net.peer.ip']) as string | undefined,
-                port: (attrs['net.peer.port'] as number | undefined)?.toString(),
-                name: attrs['db.name'] as string | undefined,
+                host: (attrs['server.address'] ?? attrs['net.peer.name'] ?? attrs['net.peer.ip']) as string | undefined,
+                port: (attrs['server.port'] ?? attrs['net.peer.port'] as number | undefined)?.toString(),
+                name: (attrs['db.namespace'] ?? attrs['db.name']) as string | undefined,
             };
 
         const hash = hashIdString(`database:${system}:${parsed.host ?? ''}:${parsed.port ?? ''}:${parsed.name ?? ''}`);

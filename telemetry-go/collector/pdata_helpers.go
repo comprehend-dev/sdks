@@ -86,14 +86,22 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 		connection = parsed.scrubbed
 		user = parsed.user
 	} else {
-		host = getPdataStringAttribute(span.Attributes(), "net.peer.name")
+		host = getPdataStringAttribute(span.Attributes(), "server.address")
+		if host == "" {
+			host = getPdataStringAttribute(span.Attributes(), "net.peer.name")
+		}
 		if host == "" {
 			host = getPdataStringAttribute(span.Attributes(), "net.peer.ip")
 		}
-		if peerPort := getPdataInt64Attribute(span.Attributes(), "net.peer.port"); peerPort > 0 {
+		if serverPort := getPdataInt64Attribute(span.Attributes(), "server.port"); serverPort > 0 {
+			port = strconv.FormatInt(serverPort, 10)
+		} else if peerPort := getPdataInt64Attribute(span.Attributes(), "net.peer.port"); peerPort > 0 {
 			port = strconv.FormatInt(peerPort, 10)
 		}
-		name = getPdataStringAttribute(span.Attributes(), "db.name")
+		name = getPdataStringAttribute(span.Attributes(), "db.namespace")
+		if name == "" {
+			name = getPdataStringAttribute(span.Attributes(), "db.name")
+		}
 	}
 
 	portNum := 0
