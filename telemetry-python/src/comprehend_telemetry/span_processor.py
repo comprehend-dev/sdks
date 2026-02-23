@@ -78,7 +78,7 @@ class ObservedDatabaseConnection:
 
 SQL_DB_SYSTEMS: Set[str] = {
     'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
-    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum'
+    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum', 'clickhouse'
 }
 
 

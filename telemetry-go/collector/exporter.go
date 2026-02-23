@@ -21,7 +21,7 @@ var sqlDbSystems = map[string]bool{
 	"mysql": true, "postgresql": true, "mssql": true, "oracle": true,
 	"db2": true, "sqlite": true, "hsqldb": true, "h2": true,
 	"informix": true, "cockroachdb": true, "redshift": true,
-	"tidb": true, "trino": true, "greenplum": true,
+	"tidb": true, "trino": true, "greenplum": true, "clickhouse": true,
 }
 
 // Internal structs for tracking observed entities (same as processor)

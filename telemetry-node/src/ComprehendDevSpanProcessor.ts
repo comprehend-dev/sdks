@@ -64,7 +64,7 @@ interface ObservedDatabaseConnection {
 
 const sqlDbSystems = new Set([
     'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
-    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum'
+    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum', 'clickhouse'
 ]);
 
 export class ComprehendDevSpanProcessor implements SpanProcessor {
