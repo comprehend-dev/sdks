@@ -93,6 +93,15 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
     }
 
     onEnd(span: ReadableSpan): void {
+        const process = () => this.processSpan(span);
+        if (span.resource.asyncAttributesPending) {
+            span.resource.waitForAsyncAttributes?.().then(process);
+        } else {
+            process();
+        }
+    }
+
+    private processSpan(span: ReadableSpan): void {
         const currentService = this.discoverService(span);
         if (!currentService)
             return;
