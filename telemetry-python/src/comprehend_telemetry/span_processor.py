@@ -1,4 +1,4 @@
-"""ComprehendDev span processor for OpenTelemetry Python SDK."""
+"""ComprehendDev span processor for OpenTelemetry Python SDK (V2)."""
 
 import hashlib
 from typing import Dict, List, Optional, Callable, Union, Set
@@ -9,27 +9,29 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.trace import Context, SpanKind, StatusCode
 
 from .websocket_connection import WebSocketConnection
-from .sql_analyzer import analyze_sql
 from .wire_protocol import (
+    AttributeType,
+    CustomMetricSpecification,
+    CustomObservation,
+    CustomSpanObservationSpecification,
+    DatabaseQueryMessage,
     NewObservedServiceMessage,
     NewObservedHttpRouteMessage,
     NewObservedDatabaseMessage,
     NewObservedHttpServiceMessage,
     NewObservedHttpRequestMessage,
     NewObservedDatabaseConnectionMessage,
-    NewObservedDatabaseQueryMessage,
     ObservationMessage,
     HttpServerObservation,
     HttpClientObservation,
-    DatabaseQueryObservation,
-    ObservationInputMessage
+    TraceSpansMessage,
+    TraceSpan,
+    SpanMatcherRule,
 )
 
 
-# Data classes for tracking observed entities
 @dataclass
 class ObservedService:
-    """Service that has been observed."""
     name: str
     namespace: Optional[str]
     environment: Optional[str]
@@ -39,7 +41,6 @@ class ObservedService:
 
 @dataclass
 class ObservedHTTPRoute:
-    """HTTP route that has been observed."""
     method: str
     route: str
     hash: str
@@ -47,9 +48,8 @@ class ObservedHTTPRoute:
 
 @dataclass
 class ObservedDatabase:
-    """Database that has been observed."""
     system: str
-    connection: Optional[str]  # Connection string, scrubbed of user info
+    connection: Optional[str]
     host: Optional[str]
     port: Optional[int]
     name: Optional[str]
@@ -58,7 +58,6 @@ class ObservedDatabase:
 
 @dataclass
 class ObservedHttpService:
-    """HTTP service that has been observed."""
     protocol: str
     host: str
     port: Optional[int]
@@ -67,26 +66,16 @@ class ObservedHttpService:
 
 @dataclass
 class ObservedHttpRequest:
-    """HTTP request interaction that has been observed."""
     hash: str
 
 
 @dataclass
 class ObservedDatabaseConnection:
-    """Database connection interaction that has been observed."""
     hash: str
     connection: Optional[str]
     user: Optional[str]
 
 
-@dataclass
-class ObservedDatabaseQuery:
-    """Database query interaction that has been observed."""
-    hash: str
-    query: str
-
-
-# Set of SQL database systems
 SQL_DB_SYSTEMS: Set[str] = {
     'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
     'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum'
@@ -94,14 +83,12 @@ SQL_DB_SYSTEMS: Set[str] = {
 
 
 def hash_id_string(id_string: str) -> str:
-    """Create hash from ID string."""
     return hashlib.sha256(id_string.encode('utf-8')).hexdigest()
 
 
 def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
     """Parse database connection string and scrub sensitive info."""
     try:
-        # Try URL-style parsing first
         parsed = urlparse(conn)
         if parsed.scheme:
             user = parsed.username
@@ -109,7 +96,6 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
             port = str(parsed.port) if parsed.port else None
             db_name = parsed.path.lstrip('/') if parsed.path else None
 
-            # Create scrubbed URL
             scrubbed_url = f"{parsed.scheme}://{host}"
             if port:
                 scrubbed_url += f":{port}"
@@ -128,10 +114,8 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
     except Exception:
         pass
 
-    # Not a URL-style string; try semi-structured parsing
     parts = conn.split(';')
     kv: Dict[str, str] = {}
-
     for part in parts:
         if '=' in part:
             k, v = part.split('=', 1)
@@ -142,7 +126,6 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
     port = kv.get('port')
     name = kv.get('database') or kv.get('initial catalog')
 
-    # Reconstruct scrubbed connection string without credentials
     scrubbed_parts = []
     for k, v in kv.items():
         if k not in ['user id', 'uid', 'password', 'pwd']:
@@ -160,7 +143,6 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
 
 def extract_error_info(span: ReadableSpan) -> Dict[str, Optional[str]]:
     """Extract error information from span."""
-    # Try to extract from structured 'exception' event first
     for event in span.events:
         if event.name == 'exception' and event.attributes:
             message = event.attributes.get('exception.message')
@@ -173,7 +155,6 @@ def extract_error_info(span: ReadableSpan) -> Dict[str, Optional[str]]:
                     'stack': str(stack) if stack else None
                 }
 
-    # Fallback to attributes directly on the span
     attrs = span.attributes
     is_error = span.status.status_code == StatusCode.ERROR
 
@@ -199,61 +180,88 @@ def extract_error_info(span: ReadableSpan) -> Dict[str, Optional[str]]:
     }
 
 
-def get_tables_with_operation(table_ops: Dict[str, List[str]], operation: str) -> Optional[List[str]]:
-    """Get tables that have a specific operation."""
-    op = operation.upper()
-    result = [table for table, ops in table_ops.items() if op in ops]
-    return result if result else None
+def get_span_context(span: ReadableSpan) -> Dict[str, str]:
+    """Get traceId and spanId from a span."""
+    ctx = span.context
+    if ctx:
+        return {
+            'traceId': format(ctx.trace_id, '032x'),
+            'spanId': format(ctx.span_id, '016x'),
+        }
+    return {'traceId': '', 'spanId': ''}
+
+
+def get_parent_span_id(span: ReadableSpan) -> str:
+    """Get parent span ID."""
+    parent = getattr(span, 'parent', None)
+    if parent and hasattr(parent, 'span_id') and parent.span_id:
+        return format(parent.span_id, '016x')
+    return ''
+
+
+def flatten_resource_attributes(attrs: Dict) -> Dict[str, AttributeType]:
+    """Flatten resource attributes to string values."""
+    result: Dict[str, AttributeType] = {}
+    for key, value in attrs.items():
+        if value is not None:
+            result[str(key)] = str(value)
+    return result
+
+
+def match_span_rule(span: ReadableSpan, rule: SpanMatcherRule) -> bool:
+    """Check if a span matches a custom span matcher rule."""
+    kind = rule.kind
+    if kind == 'type':
+        kind_map = {
+            'client': SpanKind.CLIENT,
+            'server': SpanKind.SERVER,
+            'internal': SpanKind.INTERNAL,
+        }
+        return span.kind == kind_map.get(rule.value)
+    elif kind == 'attribute-present':
+        return rule.key in span.attributes
+    elif kind == 'attribute-absent':
+        return rule.key not in span.attributes
+    elif kind == 'attribute-equals':
+        return str(span.attributes.get(rule.key, '')) == rule.value
+    elif kind == 'attribute-not-equals':
+        return str(span.attributes.get(rule.key, '')) != rule.value
+    elif kind == 'all':
+        return all(match_span_rule(span, r) for r in (rule.rules or []))
+    elif kind == 'any':
+        return any(match_span_rule(span, r) for r in (rule.rules or []))
+    return False
 
 
 class ComprehendDevSpanProcessor(SpanProcessor):
-    """Span processor that sends telemetry data to comprehend.dev."""
+    """Span processor that sends telemetry data to comprehend.dev (V2)."""
 
-    def __init__(
-        self,
-        organization: str,
-        token: str,
-        debug: Union[bool, Callable[[str], None], None] = None
-    ):
-        """Initialize the span processor.
-
-        Args:
-            organization: Organization name for comprehend.dev
-            token: API token for authentication
-            debug: Debug logging - True for console logging, callable for custom logging, False/None to disable
-        """
-        # Set up debug logger
-        if debug is True:
-            logger = print
-        elif callable(debug):
-            logger = debug
-        else:
-            logger = None
-
-        self.connection = WebSocketConnection(organization, token, logger)
+    def __init__(self, connection: WebSocketConnection):
+        self.connection = connection
         self.observed_services: List[ObservedService] = []
         self.observed_databases: List[ObservedDatabase] = []
         self.observed_http_services: List[ObservedHttpService] = []
-        self.observed_interactions: Dict[str, Dict[str, Dict[str, Union[
-            List[ObservedDatabaseConnection],
-            List[ObservedDatabaseQuery],
-            Optional[ObservedHttpRequest]
-        ]]]] = {}
-        self.observations_seq = 1
+        self.observed_interactions: Dict[str, Dict[str, Dict]] = {}
+        self._process_context_set = False
+        self._span_observation_specs: List[CustomSpanObservationSpecification] = []
+
+    def update_custom_metrics(self, specs: List[CustomMetricSpecification]) -> None:
+        self._span_observation_specs = [
+            s for s in specs
+            if isinstance(s, CustomSpanObservationSpecification) or
+            (hasattr(s, 'type') and s.type == 'span')
+        ]
 
     def on_start(self, span: Span, parent_context: Optional[Context] = None) -> None:
-        """Called when a span is started (no-op for this processor)."""
         pass
 
     def on_end(self, span: ReadableSpan) -> None:
-        """Process a span when it ends."""
         current_service = self._discover_service(span)
         if not current_service:
             return
 
         attrs = span.attributes
 
-        # Process server spans (HTTP routes)
         if span.kind == SpanKind.SERVER:
             if attrs.get('http.route') and attrs.get('http.method'):
                 self._process_http_route(
@@ -263,7 +271,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                     span
                 )
 
-        # Process client spans (HTTP requests)
         elif span.kind == SpanKind.CLIENT:
             if attrs.get('http.url'):
                 self._process_http_request(
@@ -272,12 +279,16 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                     span
                 )
 
-        # Process database operations
         if attrs.get('db.system'):
             self._process_database_operation(current_service, span)
 
+        # Report trace span for every span
+        self._report_trace_span(span)
+
+        # Check custom span observation matching
+        self._check_custom_span_matching(span)
+
     def _discover_service(self, span: ReadableSpan) -> Optional[ObservedService]:
-        """Discover and register a service from span resource attributes."""
         res_attrs = span.resource.attributes
         name = res_attrs.get('service.name')
         if not name:
@@ -287,14 +298,12 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         namespace = str(res_attrs['service.namespace']) if res_attrs.get('service.namespace') else None
         environment = str(res_attrs['deployment.environment']) if res_attrs.get('deployment.environment') else None
 
-        # Look for existing service
         for existing in self.observed_services:
             if (existing.name == name and
                 existing.namespace == namespace and
                 existing.environment == environment):
                 return existing
 
-        # Create new service
         id_string = f"service:{name}:{namespace or ''}:{environment or ''}"
         hash_val = hash_id_string(id_string)
         new_service = ObservedService(
@@ -306,7 +315,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         )
         self.observed_services.append(new_service)
 
-        # Send service message
         message = NewObservedServiceMessage(
             event='new-entity',
             type='service',
@@ -319,6 +327,13 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             message.environment = environment
 
         self._ingest_message(message)
+
+        # Set process context on first service discovery
+        if not self._process_context_set:
+            self._process_context_set = True
+            resources = flatten_resource_attributes(res_attrs)
+            self.connection.set_process_context(hash_val, resources)
+
         return new_service
 
     def _process_http_route(
@@ -328,8 +343,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         method: str,
         span: ReadableSpan
     ) -> None:
-        """Process HTTP server span and create route entities."""
-        # Check if route already exists
         observed_route = None
         for r in service.http_routes:
             if r.route == route and r.method == method:
@@ -337,7 +350,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 break
 
         if not observed_route:
-            # Create new route
             id_string = f"http-route:{service.hash}:{method}:{route}"
             hash_val = hash_id_string(id_string)
             observed_route = ObservedHTTPRoute(
@@ -347,7 +359,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             service.http_routes.append(observed_route)
 
-            # Send route message
             message = NewObservedHttpRouteMessage(
                 event='new-entity',
                 type='http-route',
@@ -358,15 +369,12 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             self._ingest_message(message)
 
-        # Extract request path
         attrs = span.attributes
         path = '/'
 
         if attrs.get('http.target'):
             try:
                 target = str(attrs['http.target'])
-                # This might be just a path like "/search?q=foo"
-                # Use placeholder base for relative URLs
                 from urllib.parse import urljoin
                 full_url = urljoin('http://placeholder', target)
                 parsed = urlparse(full_url)
@@ -381,7 +389,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             except Exception:
                 path = '/'
 
-        # Build observation
         status = int(attrs.get('http.status_code', 0))
         duration_ns = span.end_time - span.start_time if span.end_time else 0
         http_version = str(attrs['http.flavor']) if attrs.get('http.flavor') else None
@@ -390,17 +397,19 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         response_bytes = int(attrs['http.response_content_length']) if attrs.get('http.response_content_length') else None
 
         error_info = extract_error_info(span)
+        span_ctx = get_span_context(span)
 
         observation = HttpServerObservation(
             type='http-server',
             subject=observed_route.hash,
+            spanId=span_ctx['spanId'],
+            traceId=span_ctx['traceId'],
             timestamp=span.start_time,
             path=path,
             status=status,
             duration=duration_ns
         )
 
-        # Add optional fields
         if http_version:
             observation.httpVersion = http_version
         if user_agent:
@@ -418,10 +427,9 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         self._ingest_message(ObservationMessage(
             event='observations',
-            seq=self.observations_seq,
+            seq=self.connection.next_seq(),
             observations=[observation]
         ))
-        self.observations_seq += 1
 
     def _process_http_request(
         self,
@@ -429,7 +437,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         url: str,
         span: ReadableSpan
     ) -> None:
-        """Process HTTP client span and create service entities and interactions."""
         try:
             parsed = urlparse(url)
             protocol = parsed.scheme
@@ -445,7 +452,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         except Exception:
             return
 
-        # Find or create HTTP service
         http_service = None
         for service in self.observed_http_services:
             if (service.protocol == protocol and
@@ -465,7 +471,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             self.observed_http_services.append(http_service)
 
-            # Send HTTP service message
             message = NewObservedHttpServiceMessage(
                 event='new-entity',
                 type='http-service',
@@ -476,7 +481,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             self._ingest_message(message)
 
-        # Create HTTP request interaction
         interactions = self._get_interactions(current_service.hash, http_service.hash)
         if not interactions.get('httpRequest'):
             id_string = f"http-request:{current_service.hash}:{http_service.hash}"
@@ -493,7 +497,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             self._ingest_message(message)
 
-        # Build observation
         attrs = span.attributes
         path = parsed.path or '/'
         method = str(attrs.get('http.method', ''))
@@ -507,17 +510,19 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         response_bytes = int(attrs['http.response_content_length']) if attrs.get('http.response_content_length') else None
 
         error_info = extract_error_info(span)
+        span_ctx = get_span_context(span)
 
         observation = HttpClientObservation(
             type='http-client',
             subject=interactions['httpRequest'].hash,
+            spanId=span_ctx['spanId'],
+            traceId=span_ctx['traceId'],
             timestamp=span.start_time,
             path=path,
             method=method,
             duration=duration_ns
         )
 
-        # Add optional fields
         if status is not None:
             observation.status = status
         if http_version:
@@ -535,21 +540,18 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         self._ingest_message(ObservationMessage(
             event='observations',
-            seq=self.observations_seq,
+            seq=self.connection.next_seq(),
             observations=[observation]
         ))
-        self.observations_seq += 1
 
     def _process_database_operation(
         self,
         current_service: ObservedService,
         span: ReadableSpan
     ) -> None:
-        """Process database operation span."""
         attrs = span.attributes
         system = str(attrs['db.system'])
 
-        # Parse connection string
         raw_connection = str(attrs['db.connection_string']) if attrs.get('db.connection_string') else None
         if raw_connection:
             parsed = parse_database_connection_string(raw_connection)
@@ -566,7 +568,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 'name': str(name_attr) if name_attr else None
             }
 
-        # Find or create database
         port_str = str(parsed['port']) if parsed['port'] else ''
         db_hash = hash_id_string(f"database:{system}:{parsed['host'] or ''}:{port_str}:{parsed['name'] or ''}")
         observed_database = None
@@ -586,7 +587,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             )
             self.observed_databases.append(observed_database)
 
-            # Send database message
             message = NewObservedDatabaseMessage(
                 event='new-entity',
                 type='database',
@@ -602,7 +602,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
             self._ingest_message(message)
 
-        # Create database connection interaction
         interactions = self._get_interactions(current_service.hash, observed_database.hash)
         db_connections = interactions.setdefault('dbConnections', [])
 
@@ -636,103 +635,101 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
             self._ingest_message(message)
 
-        # Process SQL query if applicable
+        # For SQL databases, send raw query to server for analysis (V2: no client-side SQL analysis)
         if system in SQL_DB_SYSTEMS and attrs.get('db.statement'):
             statement = str(attrs['db.statement'])
-            query_info = analyze_sql(statement)
-
-            db_queries = interactions.setdefault('dbQueries', [])
-            query_interaction = None
-            for query in db_queries:
-                if query.query == query_info.normalized_query:
-                    query_interaction = query
-                    break
-
-            if not query_interaction:
-                query_hash = hash_id_string(f"db-query:{current_service.hash}:{observed_database.hash}:{query_info.normalized_query}")
-                query_interaction = ObservedDatabaseQuery(
-                    hash=query_hash,
-                    query=query_info.normalized_query
-                )
-                db_queries.append(query_interaction)
-
-                # Extract table operations
-                table_ops = query_info.table_operations
-                selects = get_tables_with_operation(table_ops, 'SELECT')
-                inserts = get_tables_with_operation(table_ops, 'INSERT')
-                updates = get_tables_with_operation(table_ops, 'UPDATE')
-                deletes = get_tables_with_operation(table_ops, 'DELETE')
-
-                message = NewObservedDatabaseQueryMessage(
-                    event='new-interaction',
-                    type='db-query',
-                    hash=query_hash,
-                    from_=current_service.hash,
-                    to=observed_database.hash,
-                    query=query_info.presentable_query
-                )
-                if selects:
-                    message.selects = selects
-                if inserts:
-                    message.inserts = inserts
-                if updates:
-                    message.updates = updates
-                if deletes:
-                    message.deletes = deletes
-
-                self._ingest_message(message)
-
-            # Build observation
             duration_ns = span.end_time - span.start_time if span.end_time else 0
             returned_rows = (
                 int(attrs['db.response.returned_rows']) if attrs.get('db.response.returned_rows') else
                 int(attrs['db.sql.rows']) if attrs.get('db.sql.rows') else None
             )
-
             error_info = extract_error_info(span)
+            span_ctx = get_span_context(span)
 
-            observation = DatabaseQueryObservation(
-                type='db-query',
-                subject=query_interaction.hash,
+            db_query_message = DatabaseQueryMessage(
+                event='db-query',
+                seq=self.connection.next_seq(),
+                query=statement,
+                from_=current_service.hash,
+                to=observed_database.hash,
                 timestamp=span.start_time,
-                duration=duration_ns
+                duration=duration_ns,
+                traceId=span_ctx['traceId'],
+                spanId=span_ctx['spanId'],
             )
-
-            if returned_rows is not None:
-                observation.returnedRows = returned_rows
             if error_info['message']:
-                observation.errorMessage = error_info['message']
+                db_query_message.errorMessage = error_info['message']
             if error_info['type']:
-                observation.errorType = error_info['type']
+                db_query_message.errorType = error_info['type']
             if error_info['stack']:
-                observation.stack = error_info['stack']
+                db_query_message.stack = error_info['stack']
+            if returned_rows is not None:
+                db_query_message.returnedRows = returned_rows
 
-            self._ingest_message(ObservationMessage(
-                event='observations',
-                seq=self.observations_seq,
-                observations=[observation]
-            ))
-            self.observations_seq += 1
+            self._ingest_message(db_query_message)
 
-    def _get_interactions(self, from_hash: str, to_hash: str) -> Dict[str, Union[List, Optional[ObservedHttpRequest]]]:
-        """Get or create interaction storage for a from->to relationship."""
+    def _report_trace_span(self, span: ReadableSpan) -> None:
+        span_ctx = get_span_context(span)
+        parent = get_parent_span_id(span)
+        trace_span_message = TraceSpansMessage(
+            event='tracespans',
+            seq=self.connection.next_seq(),
+            data=[TraceSpan(
+                trace=span_ctx['traceId'],
+                span=span_ctx['spanId'],
+                parent=parent,
+                name=span.name,
+                timestamp=span.start_time,
+            )]
+        )
+        self._ingest_message(trace_span_message)
+
+    def _check_custom_span_matching(self, span: ReadableSpan) -> None:
+        for spec in self._span_observation_specs:
+            if spec.rule and match_span_rule(span, spec.rule):
+                span_ctx = get_span_context(span)
+                error_info = extract_error_info(span)
+                collected_attrs: Dict[str, AttributeType] = {}
+                for key, value in span.attributes.items():
+                    if value is not None:
+                        collected_attrs[key] = value
+
+                observation = CustomObservation(
+                    type='custom',
+                    subject=spec.subject,
+                    id=spec.subject,
+                    spanId=span_ctx['spanId'],
+                    traceId=span_ctx['traceId'],
+                    timestamp=span.start_time,
+                    attributes=collected_attrs,
+                )
+                if error_info['message']:
+                    observation.errorMessage = error_info['message']
+                if error_info['type']:
+                    observation.errorType = error_info['type']
+                if error_info['stack']:
+                    observation.stack = error_info['stack']
+
+                self._ingest_message(ObservationMessage(
+                    event='observations',
+                    seq=self.connection.next_seq(),
+                    observations=[observation]
+                ))
+
+    def _get_interactions(self, from_hash: str, to_hash: str) -> Dict:
         from_map = self.observed_interactions.setdefault(from_hash, {})
         interactions = from_map.setdefault(to_hash, {
             'httpRequest': None,
             'dbConnections': [],
-            'dbQueries': []
         })
         return interactions
 
-    def _ingest_message(self, message: ObservationInputMessage) -> None:
-        """Send message through WebSocket connection."""
+    def _ingest_message(self, message) -> None:
         self.connection.send_message(message)
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
-        """Force flush any buffered data (no-op for this processor)."""
         return True
 
     def shutdown(self) -> bool:
-        """Shutdown the processor and close connections."""
         self.connection.close()
         return True

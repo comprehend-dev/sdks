@@ -8,9 +8,10 @@ python3 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 ```
 
-2. Install dependencies:
+2. Install the package in editable mode with dev dependencies:
 ```bash
-pip install -r requirements-dev.txt
+pip install --upgrade pip
+pip install -e ".[dev]"
 ```
 
 3. Run tests:
@@ -26,7 +27,7 @@ Follow these steps to release a new version:
 Edit `pyproject.toml` and update the version:
 ```toml
 [project]
-version = "0.1.1"  # increment as needed
+version = "0.2.0"  # increment as needed
 ```
 
 ### 2. Run Tests
@@ -40,6 +41,7 @@ PYTHONPATH=src pytest
 Clean previous builds and create new ones:
 ```bash
 source venv/bin/activate
+pip install build twine wheel "setuptools>=61.0"
 rm -rf dist build src/*.egg-info
 python -m build --wheel --no-isolation
 python -m build --sdist --no-isolation

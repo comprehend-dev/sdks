@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comprehend-telemetry"
-version = "0.1.1"
+version = "0.2.0"
 description = "Integration of comprehend.dev with OpenTelemetry in Python"
 readme = "README.md"
-license = "LicenseRef-Proprietary-Audit"
+license = {text = "LicenseRef-Proprietary-Audit"}
 authors = [
     {name = "comprehend.dev AB"}
 ]

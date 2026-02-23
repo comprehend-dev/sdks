@@ -1,13 +1,15 @@
-"""Wire protocol type definitions for comprehend.dev telemetry."""
+"""Wire protocol type definitions for comprehend.dev telemetry V2."""
 
 from typing import Literal, Union, List, Optional, Any, Dict
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, field
 import json
 
 # Time representation: Python OpenTelemetry uses nanosecond integers
 # TypeScript uses HrTime which is [seconds, nanoseconds]
-# We'll use nanosecond integers and convert when serializing to match wire protocol
 HrTime = int  # nanoseconds since epoch
+
+AttributeType = Union[str, int, float, bool]
+
 
 # Utility functions for time conversion
 def hrtime_to_tuple(ns_time: int) -> List[int]:
@@ -20,19 +22,59 @@ def tuple_to_hrtime(time_tuple: List[int]) -> int:
     return time_tuple[0] * 1_000_000_000 + time_tuple[1]
 
 
-# Base message types
+def hrtime_now() -> List[int]:
+    """Get current time as [seconds, nanoseconds] tuple."""
+    import time
+    now_ms = int(time.time() * 1000)
+    return [now_ms // 1000, (now_ms % 1000) * 1_000_000]
+
+
+# Initialization
+
 @dataclass
 class InitMessage:
-    """Initialize connection with token."""
     event: Literal["init"] = "init"
-    protocolVersion: Literal[1] = 1
+    protocolVersion: Literal[2] = 2
     token: str = ""
 
 
+@dataclass
+class InitAck:
+    type: Literal["ack-authorized"] = "ack-authorized"
+    customMetrics: List[Any] = field(default_factory=list)
+
+
+# Contexts
+
+@dataclass
+class StartProcessContextMessage:
+    event: Literal["context-start"] = "context-start"
+    seq: int = 0
+    timestamp: HrTime = 0
+    ingestionId: str = ""
+    type: Literal["process"] = "process"
+    serviceEntityHash: str = ""
+    resources: Dict[str, AttributeType] = field(default_factory=dict)
+
+
+@dataclass
+class EndContextMessage:
+    event: Literal["context-end"] = "context-end"
+    seq: int = 0
+    timestamp: HrTime = 0
+    ingestionId: str = ""
+
+
+@dataclass
+class ContextAck:
+    type: Literal["ack-context"] = "ack-context"
+    seq: int = 0
+
+
 # Entity messages
+
 @dataclass
 class NewObservedServiceMessage:
-    """New observed service entity."""
     event: Literal["new-entity"] = "new-entity"
     type: Literal["service"] = "service"
     hash: str = ""
@@ -43,7 +85,6 @@ class NewObservedServiceMessage:
 
 @dataclass
 class NewObservedHttpRouteMessage:
-    """New observed HTTP route entity."""
     event: Literal["new-entity"] = "new-entity"
     type: Literal["http-route"] = "http-route"
     hash: str = ""
@@ -54,7 +95,6 @@ class NewObservedHttpRouteMessage:
 
 @dataclass
 class NewObservedDatabaseMessage:
-    """New observed database entity."""
     event: Literal["new-entity"] = "new-entity"
     type: Literal["database"] = "database"
     hash: str = ""
@@ -66,7 +106,6 @@ class NewObservedDatabaseMessage:
 
 @dataclass
 class NewObservedHttpServiceMessage:
-    """New observed HTTP service entity."""
     event: Literal["new-entity"] = "new-entity"
     type: Literal["http-service"] = "http-service"
     hash: str = ""
@@ -75,7 +114,6 @@ class NewObservedHttpServiceMessage:
     port: int = 0
 
 
-# Union type for all entity messages
 NewObservedEntityMessage = Union[
     NewObservedServiceMessage,
     NewObservedHttpRouteMessage,
@@ -85,9 +123,9 @@ NewObservedEntityMessage = Union[
 
 
 # Interaction messages
+
 @dataclass
 class NewObservedHttpRequestMessage:
-    """New observed HTTP request interaction."""
     event: Literal["new-interaction"] = "new-interaction"
     type: Literal["http-request"] = "http-request"
     hash: str = ""
@@ -97,45 +135,29 @@ class NewObservedHttpRequestMessage:
 
 @dataclass
 class NewObservedDatabaseConnectionMessage:
-    """New observed database connection interaction."""
     event: Literal["new-interaction"] = "new-interaction"
     type: Literal["db-connection"] = "db-connection"
     hash: str = ""
-    from_: str = ""  # 'from' is a Python keyword
+    from_: str = ""
     to: str = ""
     connection: Optional[str] = None
     user: Optional[str] = None
 
 
-@dataclass
-class NewObservedDatabaseQueryMessage:
-    """New observed database query interaction."""
-    event: Literal["new-interaction"] = "new-interaction"
-    type: Literal["db-query"] = "db-query"
-    hash: str = ""
-    from_: str = ""  # 'from' is a Python keyword
-    to: str = ""
-    query: str = ""
-    selects: Optional[List[str]] = None
-    inserts: Optional[List[str]] = None
-    updates: Optional[List[str]] = None
-    deletes: Optional[List[str]] = None
-
-
-# Union type for all interaction messages
 NewObservedInteractionMessage = Union[
     NewObservedHttpRequestMessage,
-    NewObservedDatabaseConnectionMessage,
-    NewObservedDatabaseQueryMessage
+    NewObservedDatabaseConnectionMessage
 ]
 
 
-# Observation types
+# Observations
+
 @dataclass
 class HttpClientObservation:
-    """HTTP client observation."""
     type: Literal["http-client"] = "http-client"
-    subject: str = ""  # Hash of the entity or interaction
+    subject: str = ""
+    spanId: str = ""
+    traceId: str = ""
     timestamp: HrTime = 0
     path: str = ""
     method: str = ""
@@ -151,9 +173,10 @@ class HttpClientObservation:
 
 @dataclass
 class HttpServerObservation:
-    """HTTP server observation."""
     type: Literal["http-server"] = "http-server"
-    subject: str = ""  # Hash of the entity or interaction
+    subject: str = ""
+    spanId: str = ""
+    traceId: str = ""
     timestamp: HrTime = 0
     path: str = ""
     status: int = 0
@@ -168,71 +191,214 @@ class HttpServerObservation:
 
 
 @dataclass
-class DatabaseQueryObservation:
-    """Database query observation."""
-    type: Literal["db-query"] = "db-query"
-    subject: str = ""  # Hash of the entity or interaction
+class CustomObservation:
+    type: Literal["custom"] = "custom"
+    subject: str = ""
+    id: str = ""
+    spanId: str = ""
+    traceId: str = ""
     timestamp: HrTime = 0
-    duration: HrTime = 0
-    returnedRows: Optional[int] = None
+    attributes: Dict[str, AttributeType] = field(default_factory=dict)
     errorMessage: Optional[str] = None
     errorType: Optional[str] = None
     stack: Optional[str] = None
 
 
-# Union type for all observations
 Observation = Union[
     HttpClientObservation,
     HttpServerObservation,
-    DatabaseQueryObservation
+    CustomObservation
 ]
 
 
 @dataclass
 class ObservationMessage:
-    """Message containing observations."""
     event: Literal["observations"] = "observations"
     seq: int = 0
-    observations: List[Observation] = None
-
-    def __post_init__(self):
-        if self.observations is None:
-            self.observations = []
-
-
-# Response message types
-@dataclass
-class InitAck:
-    """Acknowledgment of successful initialization."""
-    type: Literal["ack-authorized"] = "ack-authorized"
+    observations: List[Observation] = field(default_factory=list)
 
 
 @dataclass
 class ObservedAck:
-    """Acknowledgment of observed entity/interaction."""
     type: Literal["ack-observed"] = "ack-observed"
     hash: str = ""
 
 
 @dataclass
 class ObservationsAck:
-    """Acknowledgment of observations batch."""
     type: Literal["ack-observations"] = "ack-observations"
     seq: int = 0
+
+
+# Time series metrics
+
+@dataclass
+class TimeSeriesDataPoint:
+    subject: str = ""
+    type: str = ""
+    timestamp: HrTime = 0
+    value: float = 0.0
+    unit: str = ""
+    attributes: Dict[str, AttributeType] = field(default_factory=dict)
+
+
+@dataclass
+class TimeSeriesMetricsMessage:
+    event: Literal["timeseries"] = "timeseries"
+    seq: int = 0
+    data: List[TimeSeriesDataPoint] = field(default_factory=list)
+
+
+@dataclass
+class TimeSeriesMetricsAck:
+    type: Literal["ack-timeseries"] = "ack-timeseries"
+    seq: int = 0
+
+
+# Cumulative metrics
+
+@dataclass
+class CumulativeDataPoint:
+    subject: str = ""
+    type: str = ""
+    timestamp: HrTime = 0
+    value: float = 0.0
+    unit: str = ""
+    attributes: Dict[str, AttributeType] = field(default_factory=dict)
+
+
+@dataclass
+class CumulativeMetricsMessage:
+    event: Literal["cumulative"] = "cumulative"
+    seq: int = 0
+    data: List[CumulativeDataPoint] = field(default_factory=list)
+
+
+@dataclass
+class CumulativeMetricsAck:
+    type: Literal["ack-cumulative"] = "ack-cumulative"
+    seq: int = 0
+
+
+# Trace spans
+
+@dataclass
+class TraceSpan:
+    trace: str = ""
+    span: str = ""
+    parent: str = ""
+    name: str = ""
+    timestamp: HrTime = 0
+
+
+@dataclass
+class TraceSpansMessage:
+    event: Literal["tracespans"] = "tracespans"
+    seq: int = 0
+    data: List[TraceSpan] = field(default_factory=list)
+
+
+@dataclass
+class TraceSpansAck:
+    type: Literal["ack-tracespans"] = "ack-tracespans"
+    seq: int = 0
+
+
+# Database query
+
+@dataclass
+class DatabaseQueryMessage:
+    event: Literal["db-query"] = "db-query"
+    seq: int = 0
+    query: str = ""
+    from_: str = ""
+    to: str = ""
+    timestamp: HrTime = 0
+    duration: HrTime = 0
+    traceId: Optional[str] = None
+    spanId: Optional[str] = None
+    errorMessage: Optional[str] = None
+    errorType: Optional[str] = None
+    stack: Optional[str] = None
+    returnedRows: Optional[int] = None
+
+
+@dataclass
+class DatabaseQueryAck:
+    type: Literal["ack-db-query"] = "ack-db-query"
+    seq: int = 0
+
+
+# Custom metrics
+
+@dataclass
+class CustomMetricChange:
+    type: Literal["custom-metric-change"] = "custom-metric-change"
+    customMetrics: List[Any] = field(default_factory=list)
+
+
+@dataclass
+class SpanMatcherRule:
+    kind: str = ""
+    value: Optional[str] = None
+    key: Optional[str] = None
+    rules: Optional[List['SpanMatcherRule']] = None
+
+
+@dataclass
+class CustomCumulativeMetricSpecification:
+    type: Literal["cumulative"] = "cumulative"
+    id: str = ""
+    attributes: List[str] = field(default_factory=list)
+    subject: str = ""
+
+
+@dataclass
+class CustomTimeSeriesMetricSpecification:
+    type: Literal["timeseries"] = "timeseries"
+    id: str = ""
+    attributes: List[str] = field(default_factory=list)
+    subject: str = ""
+
+
+@dataclass
+class CustomSpanObservationSpecification:
+    type: Literal["span"] = "span"
+    rule: Optional[SpanMatcherRule] = None
+    subject: str = ""
+
+
+CustomMetricSpecification = Union[
+    CustomCumulativeMetricSpecification,
+    CustomTimeSeriesMetricSpecification,
+    CustomSpanObservationSpecification
+]
 
 
 # Union types for message categories
 ObservationInputMessage = Union[
     InitMessage,
+    StartProcessContextMessage,
+    EndContextMessage,
     NewObservedEntityMessage,
     NewObservedInteractionMessage,
-    ObservationMessage
+    ObservationMessage,
+    TimeSeriesMetricsMessage,
+    CumulativeMetricsMessage,
+    TraceSpansMessage,
+    DatabaseQueryMessage
 ]
 
 ObservationOutputMessage = Union[
     InitAck,
+    ContextAck,
+    CustomMetricChange,
     ObservedAck,
-    ObservationsAck
+    ObservationsAck,
+    TimeSeriesMetricsAck,
+    CumulativeMetricsAck,
+    TraceSpansAck,
+    DatabaseQueryAck
 ]
 
 
@@ -240,12 +406,11 @@ ObservationOutputMessage = Union[
 def _convert_for_wire_protocol(obj: Any) -> Any:
     """Recursively convert objects for wire protocol serialization."""
     if hasattr(obj, '__dataclass_fields__'):
-        # Convert dataclass to dict field by field (not using asdict to avoid deep conversion)
         data = {}
         for field_name in obj.__dataclass_fields__.keys():
             field_value = getattr(obj, field_name)
 
-            # Skip None values - optional fields should be omitted entirely
+            # Skip None values
             if field_value is None:
                 continue
 
@@ -258,6 +423,9 @@ def _convert_for_wire_protocol(obj: Any) -> Any:
             # Recursively handle lists
             elif isinstance(field_value, list):
                 data[field_name] = [_convert_for_wire_protocol(item) for item in field_value]
+            # Recursively handle dicts
+            elif isinstance(field_value, dict):
+                data[field_name] = field_value
             # Recursively handle nested dataclasses
             elif hasattr(field_value, '__dataclass_fields__'):
                 data[field_name] = _convert_for_wire_protocol(field_value)
@@ -272,30 +440,65 @@ def _convert_for_wire_protocol(obj: Any) -> Any:
 
 
 class WireProtocolEncoder(json.JSONEncoder):
-    """Custom JSON encoder for wire protocol messages."""
-
     def default(self, obj: Any) -> Any:
         if hasattr(obj, '__dataclass_fields__'):
             return _convert_for_wire_protocol(obj)
         return super().default(obj)
 
 
-def serialize_message(message: Union[ObservationInputMessage, ObservationOutputMessage]) -> str:
+def serialize_message(message: Any) -> str:
     """Serialize a wire protocol message to JSON."""
-    return json.dumps(message, cls=WireProtocolEncoder, separators=(',', ':'))
+    return json.dumps(_convert_for_wire_protocol(message), separators=(',', ':'))
 
 
 def deserialize_message(json_data: str) -> Dict[str, Any]:
-    """Deserialize JSON to dictionary (type reconstruction would require more complex logic)."""
+    """Deserialize JSON to dictionary."""
     data = json.loads(json_data)
 
-    # Convert 'from' field back to 'from_' if present
     if 'from' in data:
         data['from_'] = data.pop('from')
 
-    # Convert time tuples back to nanoseconds if present
     for field_name in ['timestamp', 'duration']:
         if field_name in data and isinstance(data[field_name], list):
             data[field_name] = tuple_to_hrtime(data[field_name])
 
     return data
+
+
+def parse_custom_metric_spec(raw: Dict[str, Any]) -> CustomMetricSpecification:
+    """Parse a raw dict into a typed CustomMetricSpecification."""
+    spec_type = raw.get('type')
+    if spec_type == 'cumulative':
+        return CustomCumulativeMetricSpecification(
+            type='cumulative',
+            id=raw.get('id', ''),
+            attributes=raw.get('attributes', []),
+            subject=raw.get('subject', ''),
+        )
+    elif spec_type == 'timeseries':
+        return CustomTimeSeriesMetricSpecification(
+            type='timeseries',
+            id=raw.get('id', ''),
+            attributes=raw.get('attributes', []),
+            subject=raw.get('subject', ''),
+        )
+    elif spec_type == 'span':
+        return CustomSpanObservationSpecification(
+            type='span',
+            rule=parse_span_matcher_rule(raw.get('rule', {})),
+            subject=raw.get('subject', ''),
+        )
+    raise ValueError(f"Unknown custom metric spec type: {spec_type}")
+
+
+def parse_span_matcher_rule(raw: Dict[str, Any]) -> SpanMatcherRule:
+    """Parse a raw dict into a SpanMatcherRule."""
+    kind = raw.get('kind', '')
+    rule = SpanMatcherRule(kind=kind)
+    if kind in ('type', 'attribute-equals', 'attribute-not-equals'):
+        rule.value = raw.get('value')
+    if kind in ('attribute-present', 'attribute-absent', 'attribute-equals', 'attribute-not-equals'):
+        rule.key = raw.get('key')
+    if kind in ('all', 'any'):
+        rule.rules = [parse_span_matcher_rule(r) for r in raw.get('rules', [])]
+    return rule

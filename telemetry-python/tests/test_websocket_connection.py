@@ -1,433 +1,282 @@
-"""Tests for WebSocketConnection class."""
+"""Tests for WebSocketConnection V2."""
 
 import json
-import threading
-import time
-from unittest.mock import Mock, MagicMock, patch, call
-import pytest
+from unittest.mock import Mock, patch
 
-from comprehend_telemetry.websocket_connection import WebSocketConnection
+from comprehend_telemetry.websocket_connection import WebSocketConnection, SeqQueue
 from comprehend_telemetry.wire_protocol import (
-    InitMessage,
     NewObservedServiceMessage,
     NewObservedHttpRouteMessage,
     ObservationMessage,
     HttpServerObservation,
+    TimeSeriesMetricsMessage,
+    TimeSeriesDataPoint,
+    CumulativeMetricsMessage,
+    CumulativeDataPoint,
+    TraceSpansMessage,
+    TraceSpan,
+    DatabaseQueryMessage,
 )
 
 
-class TestWebSocketConnection:
-    """Test cases for WebSocketConnection."""
+class TestSeqQueue:
+    def test_add_and_ack(self):
+        q = SeqQueue('ack-observations')
+        msg = Mock(seq=1)
+        q.add(msg)
+        assert list(q.values()) == [msg]
+        q.ack(1)
+        assert list(q.values()) == []
 
+    def test_ack_nonexistent(self):
+        q = SeqQueue('ack-observations')
+        q.ack(999)  # should not raise
+
+
+class TestWebSocketConnection:
     def setup_method(self):
-        """Set up test fixtures."""
         self.log_messages = []
         self.mock_logger = Mock(side_effect=lambda msg: self.log_messages.append(msg))
         self.mock_socket = Mock()
         self.mock_socket_class = Mock(return_value=self.mock_socket)
-
-        # Mock threading to avoid actual threading in tests
         self.mock_thread = Mock()
         self.mock_thread_class = Mock(return_value=self.mock_thread)
         self.mock_timer = Mock()
         self.mock_timer_class = Mock(return_value=self.mock_timer)
 
-    def test_connection_establishment(self):
-        """Test WebSocket connection creation with correct URL."""
+    def _create_connection(self, **kwargs):
         with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
              patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+            return WebSocketConnection('test-org', 'test-token', self.mock_logger, **kwargs)
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+    def test_connection_url(self):
+        conn = self._create_connection()
+        call_args = self.mock_socket_class.call_args
+        assert call_args[0][0] == 'wss://ingestion.comprehend.dev/test-org/observations'
+        conn.close()
 
-            # Should create WebSocket with correct URL
-            self.mock_socket_class.assert_called_once()
-            call_args = self.mock_socket_class.call_args
-            assert call_args[0][0] == 'wss://ingestion.comprehend.dev/test-org/observations'
+    def test_on_open_sends_v2_init(self):
+        conn = self._create_connection()
+        on_open = self.mock_socket_class.call_args[1]['on_open']
+        on_open(self.mock_socket)
 
-            # Should set up event handlers
-            call_kwargs = call_args[1]
-            assert 'on_open' in call_kwargs
-            assert 'on_message' in call_kwargs
-            assert 'on_close' in call_kwargs
-            assert 'on_error' in call_kwargs
+        sent_data = self.mock_socket.send.call_args[0][0]
+        sent_message = json.loads(sent_data)
+        assert sent_message['event'] == 'init'
+        assert sent_message['protocolVersion'] == 2
+        assert sent_message['token'] == 'test-token'
+        conn.close()
 
-            # Should start connection thread
-            self.mock_thread_class.assert_called_once()
-            thread_kwargs = self.mock_thread_class.call_args[1]
-            assert thread_kwargs['daemon'] is True
-            self.mock_thread.start.assert_called_once()
+    def test_authorization_with_custom_metrics(self):
+        authorized_acks = []
+        conn = self._create_connection(
+            on_authorized=lambda ack: authorized_acks.append(ack)
+        )
 
-            connection.close()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        auth_ack = json.dumps({
+            'type': 'ack-authorized',
+            'customMetrics': [{'type': 'cumulative', 'id': 'test', 'attributes': [], 'subject': 'h1'}]
+        })
+        on_message(self.mock_socket, auth_ack)
 
-    def test_connection_without_logger(self):
-        """Test connection works without logger."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+        assert conn.authorized is True
+        assert len(authorized_acks) == 1
+        assert len(authorized_acks[0].customMetrics) == 1
+        conn.close()
 
-            connection = WebSocketConnection('test-org', 'test-token')
-            assert connection.logger is None
-            connection.close()
+    def test_next_seq_increments(self):
+        conn = self._create_connection()
+        assert conn.next_seq() == 1
+        assert conn.next_seq() == 2
+        assert conn.next_seq() == 3
+        conn.close()
 
-    def test_on_open_sends_init_message(self):
-        """Test that init message is sent on connection open."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+    def test_message_queuing_by_event_type(self):
+        conn = self._create_connection()
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        # Entity
+        entity = NewObservedServiceMessage(hash='h1', name='svc')
+        conn.send_message(entity)
+        assert 'h1' in conn.unacknowledged_observed
 
-            # Get the on_open handler and call it
-            on_open = self.mock_socket_class.call_args[1]['on_open']
-            on_open(self.mock_socket)
+        # Observations
+        obs = ObservationMessage(seq=1, observations=[])
+        conn.send_message(obs)
+        assert list(conn.observations_queue.values()) == [obs]
 
-            # Should send init message
-            self.mock_socket.send.assert_called_once()
-            sent_data = self.mock_socket.send.call_args[0][0]
-            sent_message = json.loads(sent_data)
+        # Timeseries
+        ts = TimeSeriesMetricsMessage(seq=2, data=[])
+        conn.send_message(ts)
+        assert list(conn.timeseries_queue.values()) == [ts]
 
-            assert sent_message['event'] == 'init'
-            assert sent_message['protocolVersion'] == 1
-            assert sent_message['token'] == 'test-token'
-            assert 'WebSocket connected. Sending init/auth message.' in self.log_messages
+        # Cumulative
+        cum = CumulativeMetricsMessage(seq=3, data=[])
+        conn.send_message(cum)
+        assert list(conn.cumulative_queue.values()) == [cum]
 
-            connection.close()
+        # Trace spans
+        tsp = TraceSpansMessage(seq=4, data=[])
+        conn.send_message(tsp)
+        assert list(conn.trace_spans_queue.values()) == [tsp]
 
-    def test_authorization_acknowledgment(self):
-        """Test handling of authorization acknowledgment."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+        # DB query
+        dbq = DatabaseQueryMessage(seq=5, query="SELECT 1", from_="a", to="b", timestamp=0, duration=0)
+        conn.send_message(dbq)
+        assert list(conn.db_query_queue.values()) == [dbq]
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        conn.close()
 
-            # Get the on_message handler
-            on_message = self.mock_socket_class.call_args[1]['on_message']
+    def test_seq_based_ack_dispatch(self):
+        conn = self._create_connection()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
 
-            # Send authorization acknowledgment
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
+        # Auth first
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
 
-            assert connection.authorized is True
-            assert 'Authorization acknowledged by server.' in self.log_messages
+        # Add messages
+        obs = ObservationMessage(seq=1, observations=[])
+        conn.send_message(obs)
+        ts = TimeSeriesMetricsMessage(seq=2, data=[])
+        conn.send_message(ts)
 
-            connection.close()
+        # Ack observations
+        on_message(self.mock_socket, json.dumps({'type': 'ack-observations', 'seq': 1}))
+        assert list(conn.observations_queue.values()) == []
 
-    def test_message_queuing_and_replay(self):
-        """Test message queuing before authorization and replay after."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+        # Ack timeseries
+        on_message(self.mock_socket, json.dumps({'type': 'ack-timeseries', 'seq': 2}))
+        assert list(conn.timeseries_queue.values()) == []
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        conn.close()
 
-            # Clear any init messages
-            self.mock_socket.send.reset_mock()
+    def test_entity_ack(self):
+        conn = self._create_connection()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
 
-            # Send messages before authorization
-            service_message = NewObservedServiceMessage(
-                event='new-entity',
-                type='service',
-                hash='test-hash-1',
-                name='test-service'
-            )
+        entity = NewObservedServiceMessage(hash='h1', name='svc')
+        conn.send_message(entity)
+        assert 'h1' in conn.unacknowledged_observed
 
-            observation_message = ObservationMessage(
-                event='observations',
-                seq=1,
-                observations=[HttpServerObservation(
-                    type='http-server',
-                    subject='test-subject',
-                    timestamp=1700000000000000000,  # nanoseconds
-                    path='/test',
-                    status=200,
-                    duration=100000000  # nanoseconds
-                )]
-            )
+        on_message(self.mock_socket, json.dumps({'type': 'ack-observed', 'hash': 'h1'}))
+        assert 'h1' not in conn.unacknowledged_observed
+        conn.close()
 
-            connection.send_message(service_message)
-            connection.send_message(observation_message)
+    def test_custom_metric_change_callback(self):
+        changes = []
+        conn = self._create_connection(
+            on_custom_metric_change=lambda specs: changes.append(specs)
+        )
+        on_message = self.mock_socket_class.call_args[1]['on_message']
 
-            # Should not send immediately (not authorized yet)
-            self.mock_socket.send.assert_not_called()
+        on_message(self.mock_socket, json.dumps({
+            'type': 'custom-metric-change',
+            'customMetrics': [{'type': 'timeseries', 'id': 'new.metric', 'attributes': [], 'subject': 'h'}]
+        }))
 
-            # Get the on_message handler and authorize
-            on_message = self.mock_socket_class.call_args[1]['on_message']
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
+        assert len(changes) == 1
+        assert len(changes[0]) == 1
+        conn.close()
 
-            # Should replay both messages
-            assert self.mock_socket.send.call_count == 2
+    def test_replay_on_reconnect(self):
+        conn = self._create_connection()
 
-            connection.close()
+        # Queue messages before auth
+        entity = NewObservedServiceMessage(hash='h1', name='svc')
+        conn.send_message(entity)
+        obs = ObservationMessage(seq=1, observations=[])
+        conn.send_message(obs)
 
-    def test_send_messages_immediately_when_authorized(self):
-        """Test messages are sent immediately when already authorized."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+        self.mock_socket.send.reset_mock()
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        # Authorize
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
 
-            # Authorize first
-            on_message = self.mock_socket_class.call_args[1]['on_message']
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
+        # Should replay both
+        assert self.mock_socket.send.call_count == 2
+        conn.close()
 
-            # Clear previous calls
-            self.mock_socket.send.reset_mock()
+    def test_process_context_sent_on_auth(self):
+        conn = self._create_connection()
 
-            # Send message
-            service_message = NewObservedServiceMessage(
-                event='new-entity',
-                type='service',
-                hash='test-hash',
-                name='test-service'
-            )
+        # Set process context before auth
+        conn.set_process_context('hash1', {'service.name': 'test'})
 
-            connection.send_message(service_message)
+        self.mock_socket.send.reset_mock()
 
-            # Should send immediately
-            self.mock_socket.send.assert_called_once()
+        # Authorize
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
 
-            connection.close()
+        # Context should be sent first
+        calls = self.mock_socket.send.call_args_list
+        assert len(calls) >= 1
+        first_msg = json.loads(calls[0][0][0])
+        assert first_msg['event'] == 'context-start'
+        assert first_msg['type'] == 'process'
+        assert first_msg['serviceEntityHash'] == 'hash1'
+        conn.close()
 
-    def test_entity_acknowledgment_handling(self):
-        """Test handling of entity acknowledgments."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+    def test_process_context_sent_immediately_if_authorized(self):
+        conn = self._create_connection()
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        # Authorize first
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
+        self.mock_socket.send.reset_mock()
 
-            # Authorize and send messages
-            on_message = self.mock_socket_class.call_args[1]['on_message']
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
+        # Set process context after auth
+        conn.set_process_context('hash1', {'service.name': 'test'})
 
-            service_message = NewObservedServiceMessage(
-                event='new-entity',
-                type='service',
-                hash='service-hash',
-                name='test-service'
-            )
-
-            route_message = NewObservedHttpRouteMessage(
-                event='new-entity',
-                type='http-route',
-                hash='route-hash',
-                parent='service-hash',
-                method='GET',
-                route='/test'
-            )
-
-            connection.send_message(service_message)
-            connection.send_message(route_message)
-
-            # Acknowledge service message
-            ack_observed = json.dumps({'type': 'ack-observed', 'hash': 'service-hash'})
-            on_message(self.mock_socket, ack_observed)
-
-            # Should remove from unacknowledged
-            assert 'service-hash' not in connection.unacknowledged_observed
-            assert 'route-hash' in connection.unacknowledged_observed
-
-            connection.close()
-
-    def test_observation_acknowledgment_handling(self):
-        """Test handling of observation acknowledgments."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-
-            # Authorize and send messages
-            on_message = self.mock_socket_class.call_args[1]['on_message']
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
-
-            obs1 = ObservationMessage(event='observations', seq=1, observations=[])
-            obs2 = ObservationMessage(event='observations', seq=2, observations=[])
-
-            connection.send_message(obs1)
-            connection.send_message(obs2)
-
-            # Acknowledge first observation
-            ack_obs = json.dumps({'type': 'ack-observations', 'seq': 1})
-            on_message(self.mock_socket, ack_obs)
-
-            # Should remove seq 1 but keep seq 2
-            assert 1 not in connection.unacknowledged_observations
-            assert 2 in connection.unacknowledged_observations
-
-            connection.close()
+        # Should send immediately
+        assert self.mock_socket.send.call_count == 1
+        sent = json.loads(self.mock_socket.send.call_args[0][0])
+        assert sent['event'] == 'context-start'
+        conn.close()
 
     def test_reconnection_on_close(self):
-        """Test automatic reconnection on close."""
         with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
              patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class), \
              patch('comprehend_telemetry.websocket_connection.threading.Timer', self.mock_timer_class):
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+            conn = WebSocketConnection('test-org', 'test-token', self.mock_logger)
 
-            # Get the on_close handler and call it
             on_close = self.mock_socket_class.call_args[1]['on_close']
             on_close(self.mock_socket, 1000, 'Normal closure')
 
-            # Should log disconnection
-            assert 'WebSocket disconnected. Code: 1000, Reason: Normal closure' in self.log_messages
-
-            # Should schedule reconnection timer
+            assert conn.authorized is False
             self.mock_timer_class.assert_called_once()
-            timer_args = self.mock_timer_class.call_args
-            assert timer_args[0][0] == 1.0  # delay
             self.mock_timer.start.assert_called_once()
+            conn.close()
 
-            # Should reset authorization
-            assert connection.authorized is False
-
-            connection.close()
-
-    def test_authorization_reset_on_close(self):
-        """Test authorization state is reset on close."""
+    def test_no_reconnect_after_explicit_close(self):
         with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
              patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class), \
              patch('comprehend_telemetry.websocket_connection.threading.Timer', self.mock_timer_class):
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+            conn = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+            conn.close()
 
-            # Authorize first
-            on_message = self.mock_socket_class.call_args[1]['on_message']
-            auth_ack = json.dumps({'type': 'ack-authorized'})
-            on_message(self.mock_socket, auth_ack)
-            assert connection.authorized is True
-
-            # Close connection
-            on_close = self.mock_socket_class.call_args[1]['on_close']
-            on_close(self.mock_socket, 1000, 'test')
-
-            # Should reset authorization
-            assert connection.authorized is False
-
-            connection.close()
-
-    def test_no_reconnect_when_explicitly_closed(self):
-        """Test no reconnection when explicitly closed."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Timer', self.mock_timer_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-
-            # Explicitly close
-            connection.close()
-
-            # Get the on_close handler and call it (simulating WebSocket close)
             on_close = self.mock_socket_class.call_args[1]['on_close']
             on_close(self.mock_socket, 1000, 'Explicit close')
 
-            # Should not schedule reconnection
             self.mock_timer_class.assert_not_called()
 
-    def test_websocket_error_logging(self):
-        """Test WebSocket error logging."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-
-            # Get the on_error handler and call it
-            on_error = self.mock_socket_class.call_args[1]['on_error']
-            test_error = Exception('Connection failed')
-            on_error(self.mock_socket, test_error)
-
-            assert 'WebSocket encountered an error: Connection failed' in self.log_messages
-
-            connection.close()
-
     def test_malformed_message_handling(self):
-        """Test handling of malformed server messages."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
+        conn = self._create_connection()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, '{invalid json}')
 
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+        error_logged = any('Error parsing message' in msg for msg in self.log_messages)
+        assert error_logged
+        conn.close()
 
-            # Get the on_message handler
-            on_message = self.mock_socket_class.call_args[1]['on_message']
+    def test_send_when_socket_errors(self):
+        conn = self._create_connection()
+        conn.authorized = True
+        self.mock_socket.send.side_effect = Exception('Connection closed')
 
-            # Send malformed JSON
-            on_message(self.mock_socket, '{invalid json}')
-
-            # Should log error (message content varies by Python version)
-            error_logged = any('Error parsing message from server:' in msg
-                             for msg in self.log_messages)
-            assert error_logged
-
-            connection.close()
-
-    def test_connection_close_and_cleanup(self):
-        """Test proper connection close and cleanup."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-
-            connection.close()
-
-            # Should close socket
-            self.mock_socket.close.assert_called_once()
-            # Should disable reconnection
-            assert connection.should_reconnect is False
-
-    def test_send_when_socket_unavailable(self):
-        """Test sending messages when socket is unavailable."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-            connection.authorized = True
-
-            # Make socket.send raise exception
-            self.mock_socket.send.side_effect = Exception('Connection closed')
-
-            service_message = NewObservedServiceMessage(
-                event='new-entity',
-                type='service',
-                hash='test-hash',
-                name='test-service'
-            )
-
-            # Should not raise exception
-            connection.send_message(service_message)
-
-            connection.close()
-
-    def test_message_types_queuing(self):
-        """Test different message types are queued correctly."""
-        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
-             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class):
-
-            connection = WebSocketConnection('test-org', 'test-token', self.mock_logger)
-
-            # Test entity message queuing
-            service_msg = NewObservedServiceMessage(
-                event='new-entity',
-                type='service',
-                hash='service-hash',
-                name='test-service'
-            )
-            connection.send_message(service_msg)
-            assert 'service-hash' in connection.unacknowledged_observed
-
-            # Test interaction message queuing
-            route_msg = NewObservedHttpRouteMessage(
-                event='new-entity',
-                type='http-route',
-                hash='route-hash',
-                parent='service-hash',
-                method='GET',
-                route='/test'
-            )
-            connection.send_message(route_msg)
-            assert 'route-hash' in connection.unacknowledged_observed
-
-            # Test observation message queuing
-            obs_msg = ObservationMessage(event='observations', seq=1, observations=[])
-            connection.send_message(obs_msg)
-            assert 1 in connection.unacknowledged_observations
-
-            connection.close()
+        entity = NewObservedServiceMessage(hash='h1', name='svc')
+        conn.send_message(entity)  # should not raise
+        conn.close()

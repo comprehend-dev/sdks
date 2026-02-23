@@ -1,650 +1,436 @@
-"""Tests for ComprehendDevSpanProcessor."""
+"""Tests for ComprehendDevSpanProcessor V2."""
 
-from unittest.mock import Mock, patch, MagicMock
-import pytest
+from unittest.mock import Mock, patch
 from typing import Dict, Any, Optional
 
 from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.sdk.trace import ReadableSpan
-from opentelemetry.sdk.resources import Resource
 
-from comprehend_telemetry.span_processor import ComprehendDevSpanProcessor
-from comprehend_telemetry.sql_analyzer import SQLAnalysisResult
+from comprehend_telemetry.span_processor import (
+    ComprehendDevSpanProcessor,
+    match_span_rule,
+)
 from comprehend_telemetry.wire_protocol import (
     NewObservedServiceMessage,
     NewObservedHttpRouteMessage,
     ObservationMessage,
-    HttpServerObservation
+    HttpServerObservation,
+    HttpClientObservation,
+    TraceSpansMessage,
+    DatabaseQueryMessage,
+    CustomObservation,
+    CustomSpanObservationSpecification,
+    SpanMatcherRule,
 )
 
 
-class TestComprehendDevSpanProcessor:
-    """Test cases for ComprehendDevSpanProcessor."""
+def create_mock_span(
+    name="test-span",
+    kind=SpanKind.INTERNAL,
+    attributes=None,
+    resource_attributes=None,
+    status_code=StatusCode.OK,
+    status_description="",
+    events=None,
+    start_time=1700000000000000000,
+    end_time=None,
+    trace_id=0x0123456789abcdef0123456789abcdef,
+    span_id=0x0123456789abcdef,
+    parent_span_id=None,
+):
+    if attributes is None:
+        attributes = {}
+    if resource_attributes is None:
+        resource_attributes = {'service.name': 'test-service'}
+    if events is None:
+        events = []
+    if end_time is None:
+        end_time = start_time + 100000000
 
+    mock_span = Mock(spec=ReadableSpan)
+    mock_span.name = name
+    mock_span.kind = kind
+    mock_span.attributes = attributes
+    mock_span.resource = Mock()
+    mock_span.resource.attributes = resource_attributes
+    mock_span.status = Mock()
+    mock_span.status.status_code = status_code
+    mock_span.status.description = status_description
+    mock_span.events = events
+    mock_span.start_time = start_time
+    mock_span.end_time = end_time
+
+    # Span context
+    mock_span.context = Mock()
+    mock_span.context.trace_id = trace_id
+    mock_span.context.span_id = span_id
+
+    # Parent span context
+    if parent_span_id:
+        mock_span.parent = Mock()
+        mock_span.parent.span_id = parent_span_id
+    else:
+        mock_span.parent = None
+
+    return mock_span
+
+
+class TestComprehendDevSpanProcessor:
     def setup_method(self):
-        """Set up test fixtures."""
         self.sent_messages = []
         self.mock_connection = Mock()
         self.mock_connection.send_message = Mock(side_effect=lambda msg: self.sent_messages.append(msg))
         self.mock_connection.close = Mock()
+        self.mock_connection.next_seq = Mock(side_effect=iter(range(1, 1000)))
+        self.mock_connection.set_process_context = Mock()
 
-    def create_mock_span(
-        self,
-        name: str = "test-span",
-        kind: SpanKind = SpanKind.INTERNAL,
-        attributes: Optional[Dict[str, Any]] = None,
-        resource_attributes: Optional[Dict[str, Any]] = None,
-        status_code: StatusCode = StatusCode.OK,
-        status_description: str = "",
-        events: Optional[list] = None,
-        start_time: int = 1700000000000000000,  # nanoseconds
-        end_time: Optional[int] = None,
-    ) -> ReadableSpan:
-        """Create a mock ReadableSpan for testing."""
-        if attributes is None:
-            attributes = {}
-        if resource_attributes is None:
-            resource_attributes = {'service.name': 'test-service'}
-        if events is None:
-            events = []
-        if end_time is None:
-            end_time = start_time + 100000000  # 100ms later
+    def _create_processor(self):
+        return ComprehendDevSpanProcessor(self.mock_connection)
 
-        mock_span = Mock(spec=ReadableSpan)
-        mock_span.name = name
-        mock_span.kind = kind
-        mock_span.attributes = attributes
-        mock_span.resource = Mock()
-        mock_span.resource.attributes = resource_attributes
-        mock_span.status = Mock()
-        mock_span.status.status_code = status_code
-        mock_span.status.description = status_description
-        mock_span.events = events
-        mock_span.start_time = start_time
-        mock_span.end_time = end_time
-
-        return mock_span
+    def _msgs_of_type(self, event=None, msg_type=None):
+        results = []
+        for msg in self.sent_messages:
+            if event and getattr(msg, 'event', None) != event:
+                continue
+            if msg_type and getattr(msg, 'type', None) != msg_type:
+                continue
+            results.append(msg)
+        return results
 
     def test_service_discovery(self):
-        """Test service discovery and registration."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
+        processor = self._create_processor()
+        span = create_mock_span(
+            resource_attributes={
+                'service.name': 'my-api',
+                'service.namespace': 'production',
+                'deployment.environment': 'prod'
+            }
+        )
+        processor.on_end(span)
 
-            span = self.create_mock_span(
-                resource_attributes={
-                    'service.name': 'my-api',
-                    'service.namespace': 'production',
-                    'deployment.environment': 'prod'
-                }
-            )
+        service_msgs = self._msgs_of_type('new-entity', 'service')
+        assert len(service_msgs) == 1
+        assert service_msgs[0].name == 'my-api'
+        assert service_msgs[0].namespace == 'production'
+        assert service_msgs[0].environment == 'prod'
 
-            processor.on_end(span)
+    def test_service_discovery_sets_process_context(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            resource_attributes={'service.name': 'my-api', 'deployment.environment': 'prod'}
+        )
+        processor.on_end(span)
 
-            assert len(self.sent_messages) == 1
-            service_msg = self.sent_messages[0]
-            assert isinstance(service_msg, NewObservedServiceMessage)
-            assert service_msg.event == 'new-entity'
-            assert service_msg.type == 'service'
-            assert service_msg.name == 'my-api'
-            assert service_msg.namespace == 'production'
-            assert service_msg.environment == 'prod'
-            assert service_msg.hash is not None
-
-            processor.shutdown()
+        self.mock_connection.set_process_context.assert_called_once()
+        call_args = self.mock_connection.set_process_context.call_args
+        assert 'service.name' in call_args[1].get('resources', call_args[0][1])
 
     def test_service_discovery_no_duplicates(self):
-        """Test that services are not duplicated."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
+        processor = self._create_processor()
+        span1 = create_mock_span(resource_attributes={'service.name': 'my-api'})
+        span2 = create_mock_span(resource_attributes={'service.name': 'my-api'})
+        processor.on_end(span1)
+        processor.on_end(span2)
 
-            span1 = self.create_mock_span(
-                resource_attributes={'service.name': 'my-api'}
-            )
-            span2 = self.create_mock_span(
-                resource_attributes={'service.name': 'my-api'}
-            )
+        service_msgs = self._msgs_of_type('new-entity', 'service')
+        assert len(service_msgs) == 1
 
-            processor.on_end(span1)
-            processor.on_end(span2)
+    def test_process_context_set_only_once(self):
+        processor = self._create_processor()
+        span1 = create_mock_span(resource_attributes={'service.name': 'svc1'})
+        span2 = create_mock_span(resource_attributes={'service.name': 'svc2'})
+        processor.on_end(span1)
+        processor.on_end(span2)
 
-            # Should only send one service registration
-            service_messages = [msg for msg in self.sent_messages
-                              if hasattr(msg, 'event') and msg.event == 'new-entity' and msg.type == 'service']
-            assert len(service_messages) == 1
-
-            processor.shutdown()
-
-    def test_service_without_namespace_environment(self):
-        """Test service discovery without namespace and environment."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                resource_attributes={'service.name': 'simple-service'}
-            )
-
-            processor.on_end(span)
-
-            service_msg = self.sent_messages[0]
-            assert service_msg.name == 'simple-service'
-            assert service_msg.namespace is None
-            assert service_msg.environment is None
-
-            processor.shutdown()
+        assert self.mock_connection.set_process_context.call_count == 1
 
     def test_ignore_spans_without_service_name(self):
-        """Test ignoring spans without service.name."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(resource_attributes={})
-
-            processor.on_end(span)
-
-            assert len(self.sent_messages) == 0
-
-            processor.shutdown()
-
-    def test_http_server_span_processing(self):
-        """Test processing HTTP server spans."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/users/{id}',
-                    'http.method': 'GET',
-                    'http.target': '/api/users/123',
-                    'http.status_code': 200
-                }
-            )
-
-            processor.on_end(span)
-
-            # Should have service + route + observation messages
-            assert len(self.sent_messages) == 3
-
-            # Check service message
-            service_msg = self.sent_messages[0]
-            assert service_msg.type == 'service'
-
-            # Check route message
-            route_msg = self.sent_messages[1]
-            assert isinstance(route_msg, NewObservedHttpRouteMessage)
-            assert route_msg.event == 'new-entity'
-            assert route_msg.type == 'http-route'
-            assert route_msg.method == 'GET'
-            assert route_msg.route == '/api/users/{id}'
-
-            # Check observation message
-            obs_msg = self.sent_messages[2]
-            assert isinstance(obs_msg, ObservationMessage)
-            assert obs_msg.event == 'observations'
-            assert len(obs_msg.observations) == 1
-
-            observation = obs_msg.observations[0]
-            assert isinstance(observation, HttpServerObservation)
-            assert observation.type == 'http-server'
-            assert observation.path == '/api/users/123'
-            assert observation.status == 200
-
-            processor.shutdown()
-
-    def test_http_url_path_extraction(self):
-        """Test extracting path from http.url when http.target is not available."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/test',
-                    'http.method': 'POST',
-                    'http.url': 'https://example.com/api/test?param=value',
-                    'http.status_code': 201
-                }
-            )
-
-            processor.on_end(span)
-
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            assert observation.path == '/api/test'
-
-            processor.shutdown()
-
-    def test_relative_url_handling(self):
-        """Test handling of relative URLs in http.target."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/test',
-                    'http.method': 'GET',
-                    'http.target': 'invalid-url',
-                    'http.status_code': 400
-                }
-            )
-
-            processor.on_end(span)
-
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            # When used with placeholder base, 'invalid-url' becomes '/invalid-url'
-            assert observation.path == '/invalid-url'
-
-            processor.shutdown()
-
-    def test_http_optional_attributes(self):
-        """Test including optional HTTP attributes when present."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/upload',
-                    'http.method': 'POST',
-                    'http.target': '/api/upload',
-                    'http.status_code': 200,
-                    'http.flavor': '1.1',
-                    'http.user_agent': 'Mozilla/5.0',
-                    'http.request_content_length': 1024,
-                    'http.response_content_length': 256
-                }
-            )
-
-            processor.on_end(span)
-
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            assert observation.httpVersion == '1.1'
-            assert observation.userAgent == 'Mozilla/5.0'
-            assert observation.requestBytes == 1024
-            assert observation.responseBytes == 256
-
-            processor.shutdown()
-
-    def test_no_duplicate_routes(self):
-        """Test that routes are not duplicated."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span1 = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/users',
-                    'http.method': 'GET',
-                    'http.status_code': 200
-                }
-            )
-            span2 = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/users',
-                    'http.method': 'GET',
-                    'http.status_code': 200
-                }
-            )
-
-            processor.on_end(span1)
-            processor.on_end(span2)
-
-            route_messages = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'http-route']
-            assert len(route_messages) == 1
-
-            processor.shutdown()
-
-    def test_http_client_processing(self):
-        """Test processing HTTP client spans."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.CLIENT,
-                attributes={
-                    'http.url': 'https://api.external.com/v1/data',
-                    'http.method': 'GET',
-                    'http.status_code': 200
-                }
-            )
-
-            processor.on_end(span)
-
-            # Should have service + http-service + http-request + observation
-            assert len(self.sent_messages) == 4
-
-            http_service_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'http-service'][0]
-            assert http_service_msg.event == 'new-entity'
-            assert http_service_msg.type == 'http-service'
-            assert http_service_msg.protocol == 'https'
-            assert http_service_msg.host == 'api.external.com'
-            assert http_service_msg.port == 443
-
-            http_request_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'http-request'][0]
-            assert http_request_msg.event == 'new-interaction'
-            assert http_request_msg.type == 'http-request'
-
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            assert observation.type == 'http-client'
-            assert observation.path == '/v1/data'
-            assert observation.method == 'GET'
-            assert observation.status == 200
-
-            processor.shutdown()
-
-    def test_http_port_handling(self):
-        """Test HTTP and HTTPS port handling."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            http_span = self.create_mock_span(
-                kind=SpanKind.CLIENT,
-                attributes={
-                    'http.url': 'http://api.example.com/test',
-                    'http.method': 'GET'
-                }
-            )
-
-            processor.on_end(http_span)
-
-            http_service_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'http-service'][0]
-            assert http_service_msg.protocol == 'http'
-            assert http_service_msg.host == 'api.example.com'
-            assert http_service_msg.port == 80
-
-            processor.shutdown()
-
-    def test_custom_ports(self):
-        """Test handling of custom ports."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.CLIENT,
-                attributes={
-                    'http.url': 'https://api.example.com:8443/test',
-                    'http.method': 'POST'
-                }
-            )
-
-            processor.on_end(span)
-
-            http_service_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'http-service'][0]
-            assert http_service_msg.protocol == 'https'
-            assert http_service_msg.host == 'api.example.com'
-            assert http_service_msg.port == 8443
-
-            processor.shutdown()
-
-    def test_client_spans_without_method(self):
-        """Test client spans without http.method are not processed for observations."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                kind=SpanKind.CLIENT,
-                attributes={
-                    'http.url': 'https://api.example.com/test'
-                    # Missing http.method
-                }
-            )
-
-            processor.on_end(span)
-
-            # Should still create service and interaction, but no observation
-            observation_messages = [msg for msg in self.sent_messages if hasattr(msg, 'observations')]
-            assert len(observation_messages) == 0
-
-            processor.shutdown()
-
-    @patch('comprehend_telemetry.span_processor.analyze_sql')
-    def test_database_processing(self, mock_analyze_sql):
-        """Test processing database spans."""
-        mock_analyze_sql.return_value = SQLAnalysisResult(
-            table_operations={'users': ['SELECT']},
-            normalized_query='SELECT * FROM users',
-            presentable_query='SELECT * FROM users'
-        )
-
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                attributes={
-                    'db.system': 'postgresql',
-                    'db.name': 'myapp',
-                    'net.peer.name': 'db.example.com',
-                    'net.peer.port': 5432
-                }
-            )
-
-            processor.on_end(span)
-
-            database_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'database'][0]
-            assert database_msg.event == 'new-entity'
-            assert database_msg.type == 'database'
-            assert database_msg.system == 'postgresql'
-            assert database_msg.name == 'myapp'
-            assert database_msg.host == 'db.example.com'
-            assert database_msg.port == 5432
-
-            processor.shutdown()
-
-    @patch('comprehend_telemetry.span_processor.analyze_sql')
-    def test_database_connection_strings(self, mock_analyze_sql):
-        """Test processing database connection strings."""
-        mock_analyze_sql.return_value = SQLAnalysisResult(
-            table_operations={},
-            normalized_query='',
-            presentable_query=''
-        )
-
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                attributes={
-                    'db.system': 'postgresql',
-                    'db.connection_string': 'postgresql://user:password@localhost:5432/testdb'
-                }
-            )
-
-            processor.on_end(span)
-
-            database_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'database'][0]
-            assert database_msg.system == 'postgresql'
-            assert database_msg.host == 'localhost'
-            assert database_msg.port == 5432
-            assert database_msg.name == 'testdb'
-
-            connection_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'db-connection'][0]
-            assert connection_msg.event == 'new-interaction'
-            assert connection_msg.type == 'db-connection'
-            assert connection_msg.user == 'user'
-
-            processor.shutdown()
-
-    @patch('comprehend_telemetry.span_processor.analyze_sql')
-    def test_sql_query_processing(self, mock_analyze_sql):
-        """Test processing SQL queries."""
-        mock_analyze_sql.return_value = SQLAnalysisResult(
-            table_operations={'users': ['SELECT']},
-            normalized_query='SELECT * FROM users',
-            presentable_query='SELECT * FROM users'
-        )
-
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                attributes={
-                    'db.system': 'postgresql',
-                    'db.statement': 'SELECT * FROM users WHERE id = $1',
-                    'db.name': 'myapp',
-                    'net.peer.name': 'localhost',
-                    'db.response.returned_rows': 1
-                }
-            )
-
-            processor.on_end(span)
-
-            mock_analyze_sql.assert_called_once_with('SELECT * FROM users WHERE id = $1')
-
-            query_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'db-query'][0]
-            assert query_msg.event == 'new-interaction'
-            assert query_msg.type == 'db-query'
-            assert query_msg.query == 'SELECT * FROM users'
-            assert query_msg.selects == ['users']
-
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            assert observation.type == 'db-query'
-            assert observation.returnedRows == 1
-
-            processor.shutdown()
-
-    @patch('comprehend_telemetry.span_processor.analyze_sql')
-    def test_multiple_table_operations(self, mock_analyze_sql):
-        """Test handling multiple table operations in SQL."""
-        mock_analyze_sql.return_value = SQLAnalysisResult(
-            table_operations={
-                'users': ['SELECT'],
-                'orders': ['INSERT'],
-                'products': ['UPDATE']
-            },
-            normalized_query='INSERT INTO orders SELECT * FROM users UPDATE products',
-            presentable_query='INSERT INTO orders SELECT * FROM users UPDATE products'
-        )
-
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                attributes={
-                    'db.system': 'mysql',
-                    'db.statement': 'INSERT INTO orders SELECT * FROM users; UPDATE products SET stock = 0',
-                    'db.name': 'ecommerce'
-                }
-            )
-
-            processor.on_end(span)
-
-            query_msg = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'db-query'][0]
-            assert query_msg.selects == ['users']
-            assert query_msg.inserts == ['orders']
-            assert query_msg.updates == ['products']
-
-            processor.shutdown()
-
-    def test_non_sql_database_systems(self):
-        """Test not processing SQL for non-SQL database systems."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection), \
-             patch('comprehend_telemetry.span_processor.analyze_sql') as mock_analyze_sql:
-
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            span = self.create_mock_span(
-                attributes={
-                    'db.system': 'mongodb',
-                    'db.statement': 'db.users.find({_id: ObjectId("...")})',
-                    'db.name': 'myapp'
-                }
-            )
-
-            processor.on_end(span)
-
-            mock_analyze_sql.assert_not_called()
-
-            # Should still create database and connection, but no query interaction
-            query_messages = [msg for msg in self.sent_messages if hasattr(msg, 'type') and msg.type == 'db-query']
-            assert len(query_messages) == 0
-
-            processor.shutdown()
-
-    def test_error_handling_from_exception_events(self):
-        """Test extracting error information from exception events."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-
-            exception_event = Mock()
-            exception_event.name = 'exception'
-            exception_event.attributes = {
-                'exception.message': 'Database connection failed',
-                'exception.type': 'ConnectionError',
-                'exception.stacktrace': 'Error at line 42\n  at method()'
+        processor = self._create_processor()
+        span = create_mock_span(resource_attributes={})
+        processor.on_end(span)
+        assert len(self.sent_messages) == 0
+
+    def test_http_server_span(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            kind=SpanKind.SERVER,
+            attributes={
+                'http.route': '/api/users/{id}',
+                'http.method': 'GET',
+                'http.target': '/api/users/123',
+                'http.status_code': 200
             }
+        )
+        processor.on_end(span)
 
-            span = self.create_mock_span(
-                kind=SpanKind.SERVER,
-                attributes={
-                    'http.route': '/api/error',
-                    'http.method': 'GET',
-                    'http.status_code': 500
-                },
-                status_code=StatusCode.ERROR,
-                status_description='Internal server error',
-                events=[exception_event]
-            )
+        # service + route + observation + trace span
+        route_msgs = self._msgs_of_type('new-entity', 'http-route')
+        assert len(route_msgs) == 1
+        assert route_msgs[0].method == 'GET'
+        assert route_msgs[0].route == '/api/users/{id}'
 
-            processor.on_end(span)
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        assert len(obs_msgs) == 1
+        obs = obs_msgs[0].observations[0]
+        assert isinstance(obs, HttpServerObservation)
+        assert obs.path == '/api/users/123'
+        assert obs.status == 200
+        assert obs.spanId != ''
+        assert obs.traceId != ''
 
-            obs_msg = [msg for msg in self.sent_messages if hasattr(msg, 'observations')][0]
-            observation = obs_msg.observations[0]
-            assert observation.errorMessage == 'Database connection failed'
-            assert observation.errorType == 'ConnectionError'
-            assert observation.stack == 'Error at line 42\n  at method()'
+    def test_http_server_span_trace_ids(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            kind=SpanKind.SERVER,
+            attributes={
+                'http.route': '/test',
+                'http.method': 'GET',
+                'http.status_code': 200,
+            },
+            trace_id=0xaabbccdd00112233aabbccdd00112233,
+            span_id=0xaabbccdd00112233,
+        )
+        processor.on_end(span)
 
-            processor.shutdown()
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        obs = obs_msgs[0].observations[0]
+        assert obs.traceId == 'aabbccdd00112233aabbccdd00112233'
+        assert obs.spanId == 'aabbccdd00112233'
 
-    def test_debug_logging(self):
-        """Test debug logging functionality."""
-        mock_logger = Mock()
+    def test_trace_span_reported_for_every_span(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            parent_span_id=0xdeadbeef12345678,
+        )
+        processor.on_end(span)
 
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection') as mock_ws_class:
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token', debug=mock_logger)
-            mock_ws_class.assert_called_once_with('test-org', 'test-token', mock_logger)
-            processor.shutdown()
+        trace_msgs = self._msgs_of_type('tracespans')
+        assert len(trace_msgs) == 1
+        ts = trace_msgs[0].data[0]
+        assert ts.trace == format(0x0123456789abcdef0123456789abcdef, '032x')
+        assert ts.span == format(0x0123456789abcdef, '016x')
+        assert ts.parent == format(0xdeadbeef12345678, '016x')
+        assert ts.name == 'test-span'
 
-    def test_debug_logging_boolean(self):
-        """Test debug logging with boolean value."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection') as mock_ws_class, \
-             patch('builtins.print') as mock_print:
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token', debug=True)
-            mock_ws_class.assert_called_once_with('test-org', 'test-token', mock_print)
-            processor.shutdown()
+    def test_trace_span_no_parent(self):
+        processor = self._create_processor()
+        span = create_mock_span(parent_span_id=None)
+        processor.on_end(span)
 
-    def test_debug_logging_disabled(self):
-        """Test debug logging disabled."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection') as mock_ws_class:
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token', debug=False)
-            mock_ws_class.assert_called_once_with('test-org', 'test-token', None)
-            processor.shutdown()
+        trace_msgs = self._msgs_of_type('tracespans')
+        ts = trace_msgs[0].data[0]
+        assert ts.parent == ''
+
+    def test_http_client_span(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            kind=SpanKind.CLIENT,
+            attributes={
+                'http.url': 'https://api.external.com/v1/data',
+                'http.method': 'GET',
+                'http.status_code': 200
+            }
+        )
+        processor.on_end(span)
+
+        http_service_msgs = self._msgs_of_type('new-entity', 'http-service')
+        assert len(http_service_msgs) == 1
+        assert http_service_msgs[0].protocol == 'https'
+        assert http_service_msgs[0].host == 'api.external.com'
+        assert http_service_msgs[0].port == 443
+
+        http_request_msgs = self._msgs_of_type('new-interaction', 'http-request')
+        assert len(http_request_msgs) == 1
+
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        assert len(obs_msgs) == 1
+        obs = obs_msgs[0].observations[0]
+        assert isinstance(obs, HttpClientObservation)
+        assert obs.path == '/v1/data'
+        assert obs.method == 'GET'
+        assert obs.spanId != ''
+        assert obs.traceId != ''
+
+    def test_database_operation_sends_db_query_message(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            attributes={
+                'db.system': 'postgresql',
+                'db.statement': 'SELECT * FROM users WHERE id = $1',
+                'db.name': 'myapp',
+                'net.peer.name': 'db.example.com',
+                'net.peer.port': 5432,
+                'db.response.returned_rows': 1,
+            }
+        )
+        processor.on_end(span)
+
+        # Should have database entity, db-connection interaction, and db-query message
+        db_msgs = self._msgs_of_type('new-entity', 'database')
+        assert len(db_msgs) == 1
+        assert db_msgs[0].system == 'postgresql'
+
+        conn_msgs = self._msgs_of_type('new-interaction', 'db-connection')
+        assert len(conn_msgs) == 1
+
+        # V2: db-query is a top-level message, not an interaction
+        dbq_msgs = self._msgs_of_type('db-query')
+        assert len(dbq_msgs) == 1
+        assert dbq_msgs[0].query == 'SELECT * FROM users WHERE id = $1'
+        assert dbq_msgs[0].traceId is not None
+        assert dbq_msgs[0].spanId is not None
+        assert dbq_msgs[0].returnedRows == 1
+
+    def test_database_no_query_for_non_sql(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            attributes={
+                'db.system': 'mongodb',
+                'db.statement': 'db.users.find({})',
+                'db.name': 'myapp',
+            }
+        )
+        processor.on_end(span)
+
+        dbq_msgs = self._msgs_of_type('db-query')
+        assert len(dbq_msgs) == 0
+
+    def test_error_info_from_exception_events(self):
+        processor = self._create_processor()
+
+        exception_event = Mock()
+        exception_event.name = 'exception'
+        exception_event.attributes = {
+            'exception.message': 'Database connection failed',
+            'exception.type': 'ConnectionError',
+            'exception.stacktrace': 'Error at line 42'
+        }
+
+        span = create_mock_span(
+            kind=SpanKind.SERVER,
+            attributes={
+                'http.route': '/api/error',
+                'http.method': 'GET',
+                'http.status_code': 500,
+            },
+            status_code=StatusCode.ERROR,
+            events=[exception_event]
+        )
+        processor.on_end(span)
+
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        obs = obs_msgs[0].observations[0]
+        assert obs.errorMessage == 'Database connection failed'
+        assert obs.errorType == 'ConnectionError'
+        assert obs.stack == 'Error at line 42'
+
+    def test_custom_span_matching(self):
+        processor = self._create_processor()
+
+        # Set up custom span spec
+        rule = SpanMatcherRule(kind='type', value='server')
+        spec = CustomSpanObservationSpecification(
+            rule=rule, subject='custom-subject'
+        )
+        processor.update_custom_metrics([spec])
+
+        span = create_mock_span(
+            kind=SpanKind.SERVER,
+            attributes={'http.method': 'GET'}
+        )
+        processor.on_end(span)
+
+        # Should have a custom observation
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        custom_obs = [
+            o for msg in obs_msgs for o in msg.observations
+            if isinstance(o, CustomObservation)
+        ]
+        assert len(custom_obs) == 1
+        assert custom_obs[0].subject == 'custom-subject'
+        assert custom_obs[0].attributes.get('http.method') == 'GET'
+
+    def test_custom_span_no_match(self):
+        processor = self._create_processor()
+
+        rule = SpanMatcherRule(kind='type', value='client')
+        spec = CustomSpanObservationSpecification(rule=rule, subject='s')
+        processor.update_custom_metrics([spec])
+
+        span = create_mock_span(kind=SpanKind.SERVER)
+        processor.on_end(span)
+
+        obs_msgs = [m for m in self.sent_messages if hasattr(m, 'observations')]
+        custom_obs = [
+            o for msg in obs_msgs for o in msg.observations
+            if isinstance(o, CustomObservation)
+        ]
+        assert len(custom_obs) == 0
 
     def test_shutdown_closes_connection(self):
-        """Test that shutdown closes the connection."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-            result = processor.shutdown()
-            assert result is True
-            self.mock_connection.close.assert_called_once()
+        processor = self._create_processor()
+        result = processor.shutdown()
+        assert result is True
+        self.mock_connection.close.assert_called_once()
 
     def test_force_flush(self):
-        """Test force flush returns True."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-            result = processor.force_flush()
-            assert result is True
-            processor.shutdown()
+        processor = self._create_processor()
+        assert processor.force_flush() is True
 
     def test_on_start_is_noop(self):
-        """Test that on_start is a no-op."""
-        with patch('comprehend_telemetry.span_processor.WebSocketConnection', return_value=self.mock_connection):
-            processor = ComprehendDevSpanProcessor('test-org', 'test-token')
-            # Should not raise any exception
-            processor.on_start(Mock(), Mock())
-            processor.shutdown()
+        processor = self._create_processor()
+        processor.on_start(Mock(), Mock())
+
+
+class TestMatchSpanRule:
+    def _make_span(self, kind=SpanKind.SERVER, attributes=None):
+        span = Mock(spec=ReadableSpan)
+        span.kind = kind
+        span.attributes = attributes or {}
+        return span
+
+    def test_type_match(self):
+        span = self._make_span(kind=SpanKind.SERVER)
+        rule = SpanMatcherRule(kind='type', value='server')
+        assert match_span_rule(span, rule) is True
+
+    def test_type_no_match(self):
+        span = self._make_span(kind=SpanKind.CLIENT)
+        rule = SpanMatcherRule(kind='type', value='server')
+        assert match_span_rule(span, rule) is False
+
+    def test_attribute_present(self):
+        span = self._make_span(attributes={'http.method': 'GET'})
+        rule = SpanMatcherRule(kind='attribute-present', key='http.method')
+        assert match_span_rule(span, rule) is True
+
+    def test_attribute_absent(self):
+        span = self._make_span(attributes={})
+        rule = SpanMatcherRule(kind='attribute-absent', key='http.method')
+        assert match_span_rule(span, rule) is True
+
+    def test_attribute_equals(self):
+        span = self._make_span(attributes={'http.method': 'GET'})
+        rule = SpanMatcherRule(kind='attribute-equals', key='http.method', value='GET')
+        assert match_span_rule(span, rule) is True
+
+    def test_attribute_not_equals(self):
+        span = self._make_span(attributes={'http.method': 'POST'})
+        rule = SpanMatcherRule(kind='attribute-not-equals', key='http.method', value='GET')
+        assert match_span_rule(span, rule) is True
+
+    def test_all_rule(self):
+        span = self._make_span(kind=SpanKind.SERVER, attributes={'http.method': 'GET'})
+        rule = SpanMatcherRule(kind='all', rules=[
+            SpanMatcherRule(kind='type', value='server'),
+            SpanMatcherRule(kind='attribute-present', key='http.method'),
+        ])
+        assert match_span_rule(span, rule) is True
+
+    def test_any_rule(self):
+        span = self._make_span(kind=SpanKind.CLIENT)
+        rule = SpanMatcherRule(kind='any', rules=[
+            SpanMatcherRule(kind='type', value='server'),
+            SpanMatcherRule(kind='type', value='client'),
+        ])
+        assert match_span_rule(span, rule) is True

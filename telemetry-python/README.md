@@ -1,6 +1,6 @@
 # comprehend-telemetry
 
-OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Python application's architecture and performance.
+OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Python application's architecture, performance, and runtime metrics.
 
 ## Installation
 
@@ -15,15 +15,18 @@ pip install comprehend-telemetry
 If you don't have OpenTelemetry set up yet, here's a complete setup:
 
 ```bash
-pip install comprehend-telemetry opentelemetry-api opentelemetry-sdk opentelemetry-instrumentation
+pip install comprehend-telemetry opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp opentelemetry-instrumentation
 ```
 
 ```python
 import os
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
-from comprehend_telemetry import ComprehendDevSpanProcessor
+from opentelemetry.instrumentation.auto_instrumentation import sitecustomize
+from comprehend_telemetry import ComprehendSDK
 
 # Set up OpenTelemetry with your service information
 resource = Resource.create({
@@ -32,55 +35,74 @@ resource = Resource.create({
     "deployment.environment": "prod"
 })
 
-tracer_provider = TracerProvider(resource=resource)
+comprehend = ComprehendSDK(
+    organization='your-org',
+    token=os.getenv("COMPREHEND_SDK_TOKEN"),
+    debug=True  # Optional: enable debug logging (or pass a custom logger function)
+)
 
-# Add comprehend.dev telemetry processor
-if os.getenv("COMPREHEND_SDK_TOKEN"):
-    comprehend_processor = ComprehendDevSpanProcessor(
-        organization='your-org',  # Use your organization name
-        token=os.getenv("COMPREHEND_SDK_TOKEN"),
-        debug=True  # Optional: enable debug logging
-    )
-    tracer_provider.add_span_processor(comprehend_processor)
-
-# Set as global tracer provider
+tracer_provider = TracerProvider(
+    resource=resource,
+    active_span_processor=comprehend.get_span_processor(),
+)
 trace.set_tracer_provider(tracer_provider)
-```
 
-You'll also want to install instrumentation libraries for your frameworks. For example, for FastAPI and PostgreSQL:
-
-```bash
-pip install opentelemetry-instrumentation-fastapi opentelemetry-instrumentation-psycopg2
-```
-
-Then instrument your application:
-
-```python
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.psycopg2 import Psycopg2Instrumentor
-
-# After setting up the tracer provider above
-FastAPIInstrumentor.instrument()
-Psycopg2Instrumentor().instrument()
+meter_provider = MeterProvider(
+    resource=resource,
+    metric_readers=[
+        PeriodicExportingMetricReader(
+            comprehend.get_metrics_exporter(),
+            export_interval_millis=15000,
+        )
+    ],
+)
 ```
 
 ### Adding to existing OpenTelemetry setup
 
-If you already have OpenTelemetry configured, simply add the ComprehendDevSpanProcessor to your existing tracer provider:
+If you already have OpenTelemetry configured, create a `ComprehendSDK` instance and add its processor and exporter:
 
 ```python
 import os
-from comprehend_telemetry import ComprehendDevSpanProcessor
+from comprehend_telemetry import ComprehendSDK
 
-# Add to your existing tracer provider
-if os.getenv("COMPREHEND_SDK_TOKEN"):
-    comprehend_processor = ComprehendDevSpanProcessor(
-        organization='your-org',
-        token=os.getenv("COMPREHEND_SDK_TOKEN"),
-        debug=False  # Optional
-    )
-    tracer_provider.add_span_processor(comprehend_processor)
+comprehend = ComprehendSDK(
+    organization='your-org',
+    token=os.getenv("COMPREHEND_SDK_TOKEN"),
+)
+
+# Add to your existing tracer provider:
+tracer_provider.add_span_processor(comprehend.get_span_processor())
+
+# Add metrics reader to your meter provider:
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+metric_reader = PeriodicExportingMetricReader(
+    comprehend.get_metrics_exporter(),
+    export_interval_millis=15000,
+)
 ```
+
+### Process metrics (CPU and memory)
+
+For process-level CPU and memory metrics, add `opentelemetry-instrumentation-system-metrics`:
+
+```bash
+pip install opentelemetry-instrumentation-system-metrics
+```
+
+```python
+from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
+
+SystemMetricsInstrumentor(config={
+    "process.cpu.time": ["user", "system"],
+    "process.cpu.utilization": None,
+    "process.memory.usage": None,
+    "process.memory.virtual": None,
+}).instrument()
+```
+
+This collects `process.cpu.time`, `process.cpu.utilization`, `process.memory.usage`, and `process.memory.virtual`. The `config` dictionary limits collection to process-level metrics only, avoiding the overhead of system-wide CPU, memory, disk, and network data gathering.
 
 ## Configuration
 
@@ -97,15 +119,18 @@ export COMPREHEND_SDK_TOKEN=your-token-here
 This integration automatically captures:
 
 - **HTTP Routes** - API endpoints and their usage patterns
-- **Database Operations** - SQL queries with table operations analysis
+- **Database Operations** - SQL queries (analysis done server-side)
 - **Service Dependencies** - HTTP client calls to external services
 - **Performance Metrics** - Request durations, response codes, error rates
 - **Service Architecture** - Automatically maps your service relationships
+- **Trace Spans** - Span identity and parent relationships for connecting observations to traces
+- **Runtime Metrics** - Process CPU and memory metrics
+- **Custom Metrics** - Server-configured custom metric and span collection
 
 ## Requirements
 
 - Python 3.8+
-- OpenTelemetry SDK (installed automatically with comprehend-telemetry)
+- OpenTelemetry SDK (peer dependencies: `opentelemetry-api`, `opentelemetry-sdk`)
 
 ## Framework Support
 
@@ -117,6 +142,7 @@ Works with any Python framework that supports OpenTelemetry auto-instrumentation
 - SQLAlchemy
 - Requests
 - HTTPx
+- psycopg2
 - And more...
 
 ## Learn More
