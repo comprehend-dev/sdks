@@ -307,6 +307,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             const returnedRows = (attrs['db.response.returned_rows'] as number | undefined)
                 ?? (attrs['db.sql.rows'] as number | undefined);
             const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+            const { traceId, spanId } = span.spanContext();
             const dbQueryMessage: DatabaseQueryMessage = {
                 event: "db-query",
                 seq: this.connection.nextSeq(),
@@ -315,6 +316,8 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 to: observedDatabase.hash,
                 timestamp: span.startTime,
                 duration,
+                traceId,
+                spanId,
                 ...(errorMessage ? { errorMessage } : {}),
                 ...(errorType ? { errorType } : {}),
                 ...(stack ? { stack } : {}),
@@ -490,7 +493,7 @@ function getSpanContext(span: ReadableSpan): { traceId: string, spanId: string }
 }
 
 function getParentSpanId(span: ReadableSpan): string {
-    return (span as any).parentSpanId ?? '';
+    return span.parentSpanContext?.spanId ?? '';
 }
 
 function flattenResourceAttributes(attrs: Record<string, any>): Record<string, AttributeType> {

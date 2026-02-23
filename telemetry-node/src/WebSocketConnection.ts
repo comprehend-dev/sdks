@@ -13,7 +13,7 @@ import {
 } from './wire-protocol';
 import { hrTimeNow } from './util';
 
-const INGESTION_ENDPOINT = 'wss://ingestion.comprehend.dev';
+const INGESTION_ENDPOINT = process.env.COMPREHEND_INGESTION_ENDPOINT || 'wss://ingestion.comprehend.dev';
 
 /** A queue of unacknowledged messages keyed by sequence number, with an associated ack type. */
 class SeqQueue<T extends { seq: number }> {

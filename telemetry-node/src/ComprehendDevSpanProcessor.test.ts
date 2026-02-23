@@ -94,7 +94,7 @@ describe('ComprehendDevSpanProcessor', () => {
             startTime,
             duration,
             spanContext: () => ({ traceId, spanId, traceFlags: 1 }),
-            parentSpanId,
+            parentSpanContext: parentSpanId ? { spanId: parentSpanId, traceId: '', traceFlags: 0 } : undefined,
         } as any;
     }
 

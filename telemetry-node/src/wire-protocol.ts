@@ -255,6 +255,8 @@ export interface DatabaseQueryMessage {
     to: string;
     timestamp: HrTime;
     duration: HrTime;
+    traceId?: string;
+    spanId?: string;
     errorMessage?: string;
     errorType?: string;
     stack?: string;
