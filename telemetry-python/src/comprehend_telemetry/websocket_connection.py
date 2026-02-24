@@ -212,20 +212,21 @@ class WebSocketConnection:
         context_msg = StartProcessContextMessage(
             event='context-start',
             seq=seq,
-            timestamp=0,  # will be converted via hrtime_now below
+            timestamp=self._process_context['timestamp'],
             ingestionId=self.ingestion_id,
             type='process',
             serviceEntityHash=self._process_context['serviceEntityHash'],
             resources=self._process_context['resources'],
         )
-        # Override timestamp with current time tuple directly in serialization
         self.context_queue.add(context_msg)
         self._send_raw(context_msg)
 
     def set_process_context(self, service_entity_hash: str, resources: Dict[str, AttributeType]) -> None:
+        import time
         self._process_context = {
             'serviceEntityHash': service_entity_hash,
             'resources': resources,
+            'timestamp': int(time.time() * 1_000_000_000),
         }
         if self.authorized:
             self._send_context_start()
