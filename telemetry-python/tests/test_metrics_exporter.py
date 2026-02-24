@@ -1,6 +1,8 @@
 """Tests for ComprehendMetricsExporter."""
 
 from unittest.mock import Mock, MagicMock
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from comprehend_telemetry.metrics_exporter import (
     ComprehendMetricsExporter,
     KNOWN_GAUGE_METRICS,
@@ -232,3 +234,15 @@ class TestComprehendMetricsExporter:
             exporter.export(data)
             cum_msgs = [m for m in self.sent_messages if isinstance(m, CumulativeMetricsMessage)]
             assert len(cum_msgs) == 1, f"Expected cumulative for {name}"
+
+    def test_meter_provider_integration(self):
+        """PeriodicExportingMetricReader must accept the exporter without raising.
+
+        Regression test: previously preferred_temporality used data point types
+        (Gauge, Sum, Histogram from sdk.metrics.export) instead of instrument
+        classes, causing 'Invalid instrument class found' at MeterProvider init.
+        """
+        exporter = ComprehendMetricsExporter(self.mock_connection)
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=60000)
+        provider = MeterProvider(metric_readers=[reader])
+        provider.shutdown()

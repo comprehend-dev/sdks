@@ -10,10 +10,16 @@ from opentelemetry.sdk.metrics.export import (
 )
 from opentelemetry.sdk.metrics.export import (
     AggregationTemporality,
-    Gauge,
     Histogram,
     ExponentialHistogram,
-    Sum,
+)
+from opentelemetry.sdk.metrics import (
+    Counter,
+    Histogram as HistogramInstrument,
+    ObservableCounter,
+    ObservableGauge,
+    ObservableUpDownCounter,
+    UpDownCounter,
 )
 
 from .websocket_connection import WebSocketConnection
@@ -51,9 +57,12 @@ class ComprehendMetricsExporter(MetricExporter):
 
         super().__init__(
             preferred_temporality={
-                Gauge: AggregationTemporality.CUMULATIVE,
-                Sum: AggregationTemporality.DELTA,
-                Histogram: AggregationTemporality.DELTA,
+                Counter: AggregationTemporality.DELTA,
+                UpDownCounter: AggregationTemporality.CUMULATIVE,
+                HistogramInstrument: AggregationTemporality.DELTA,
+                ObservableCounter: AggregationTemporality.CUMULATIVE,
+                ObservableUpDownCounter: AggregationTemporality.CUMULATIVE,
+                ObservableGauge: AggregationTemporality.CUMULATIVE,
             },
         )
 
