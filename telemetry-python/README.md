@@ -92,17 +92,26 @@ pip install opentelemetry-instrumentation-system-metrics
 ```
 
 ```python
-from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
+from opentelemetry.instrumentation.system_metrics import (
+    SystemMetricsInstrumentor,
+    _DEFAULT_CONFIG,
+)
 
-SystemMetricsInstrumentor(config={
+# Disable everything in the default config, then re-enable only what we want.
+# A partial config is not sufficient: the instrumentor registers callbacks for
+# all metrics in _DEFAULT_CONFIG and looks them up at collection time, so any
+# missing key causes a KeyError.
+config = {k: [] for k in _DEFAULT_CONFIG}
+config.update({
     "process.cpu.time": ["user", "system"],
     "process.cpu.utilization": None,
     "process.memory.usage": None,
     "process.memory.virtual": None,
-}).instrument()
+})
+SystemMetricsInstrumentor(config=config).instrument()
 ```
 
-This collects `process.cpu.time`, `process.cpu.utilization`, `process.memory.usage`, and `process.memory.virtual`. The `config` dictionary limits collection to process-level metrics only, avoiding the overhead of system-wide CPU, memory, disk, and network data gathering.
+This collects `process.cpu.time`, `process.cpu.utilization`, `process.memory.usage`, and `process.memory.virtual`, while disabling system-wide CPU, memory, disk, and network metrics to avoid unnecessary overhead.
 
 ### Service instance identity
 
