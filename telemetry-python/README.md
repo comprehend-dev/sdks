@@ -104,6 +104,44 @@ SystemMetricsInstrumentor(config={
 
 This collects `process.cpu.time`, `process.cpu.utilization`, `process.memory.usage`, and `process.memory.virtual`. The `config` dictionary limits collection to process-level metrics only, avoiding the overhead of system-wide CPU, memory, disk, and network data gathering.
 
+### Service instance identity
+
+Set `service.instance.id` in your resource to give each running process a unique identity that changes on every restart. This lets comprehend.dev distinguish between different instances of the same service and track restarts over time:
+
+```python
+import uuid
+from opentelemetry.sdk.resources import Resource
+
+resource = Resource.create({
+    "service.name": "my-python-service",
+    "service.instance.id": str(uuid.uuid4()),
+})
+```
+
+There is no automatic detector for `service.instance.id` in the Python OTel SDK (unlike Node.js, which has `serviceInstanceIdDetector`), so generating a UUID at startup is the recommended approach.
+
+### Kubernetes resources
+
+For k8s identity attributes that cannot be read from the host (pod name, namespace, node), use the Kubernetes Downward API to inject them as `OTEL_RESOURCE_ATTRIBUTES`:
+
+```yaml
+env:
+  - name: OTEL_RESOURCE_ATTRIBUTES
+    value: k8s.pod.name=$(POD_NAME),k8s.namespace.name=$(POD_NAMESPACE),k8s.node.name=$(NODE_NAME)
+  - name: POD_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.name
+  - name: POD_NAMESPACE
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.namespace
+  - name: NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+```
+
 ## Configuration
 
 Set your comprehend.dev SDK token as an environment variable:
