@@ -348,6 +348,7 @@ class TestComprehendDevSpanProcessor:
         ]
         assert len(custom_obs) == 1
         assert custom_obs[0].subject == 'custom-subject'
+        assert custom_obs[0].duration is not None
         assert custom_obs[0].attributes.get('http.method') == 'GET'
 
     def test_custom_span_no_match(self):

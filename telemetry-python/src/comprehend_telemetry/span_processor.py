@@ -694,6 +694,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                     if value is not None:
                         collected_attrs[key] = value
 
+                duration_ns = span.end_time - span.start_time if span.end_time else 0
                 observation = CustomObservation(
                     type='custom',
                     subject=spec.subject,
@@ -701,6 +702,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                     spanId=span_ctx['spanId'],
                     traceId=span_ctx['traceId'],
                     timestamp=span.start_time,
+                    duration=duration_ns,
                     attributes=collected_attrs,
                 )
                 if error_info['message']:

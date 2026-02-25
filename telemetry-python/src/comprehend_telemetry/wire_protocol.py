@@ -198,6 +198,7 @@ class CustomObservation:
     spanId: str = ""
     traceId: str = ""
     timestamp: HrTime = 0
+    duration: Optional[HrTime] = None
     attributes: Dict[str, AttributeType] = field(default_factory=dict)
     errorMessage: Optional[str] = None
     errorType: Optional[str] = None
