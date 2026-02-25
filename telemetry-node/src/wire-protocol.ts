@@ -162,6 +162,7 @@ export type AttributeType = string | number | boolean;
 export interface CustomObservation extends BaseObservation {
     type: "custom";
     id: string;
+    duration?: HrTime;
     attributes: {
         [key: string]: AttributeType
     };

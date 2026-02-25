@@ -403,6 +403,7 @@ describe('ComprehendDevSpanProcessor', () => {
             expect(customObs).toBeDefined();
             expect(customObs.subject).toBe('custom-server-obs');
             expect(customObs.id).toBe('custom-server-obs');
+            expect(customObs.duration).toBeDefined();
             expect(customObs.attributes).toBeDefined();
         });
 

@@ -448,6 +448,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                     spanId,
                     traceId,
                     timestamp: span.startTime,
+                    duration: span.duration,
                     attributes: collectedAttrs,
                     ...(errorMessage ? { errorMessage } : {}),
                     ...(errorType ? { errorType } : {}),
