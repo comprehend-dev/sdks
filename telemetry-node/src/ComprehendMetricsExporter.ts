@@ -183,14 +183,8 @@ export class ComprehendMetricsExporter implements PushMetricExporter {
         return hashIdString(idString);
     }
 
-    selectAggregationTemporality(instrumentType: InstrumentType): AggregationTemporality {
-        switch (instrumentType) {
-            case InstrumentType.COUNTER:
-            case InstrumentType.HISTOGRAM:
-                return AggregationTemporality.DELTA;
-            default:
-                return AggregationTemporality.CUMULATIVE;
-        }
+    selectAggregationTemporality(_instrumentType: InstrumentType): AggregationTemporality {
+        return AggregationTemporality.CUMULATIVE;
     }
 
     async forceFlush(): Promise<void> {

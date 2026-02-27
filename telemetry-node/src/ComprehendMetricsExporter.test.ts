@@ -296,29 +296,17 @@ describe('ComprehendMetricsExporter', () => {
     });
 
     describe('Aggregation Temporality', () => {
-        it('should return DELTA for COUNTER', () => {
-            expect(exporter.selectAggregationTemporality(InstrumentType.COUNTER))
-                .toBe(AggregationTemporality.DELTA);
-        });
-
-        it('should return DELTA for HISTOGRAM', () => {
-            expect(exporter.selectAggregationTemporality(InstrumentType.HISTOGRAM))
-                .toBe(AggregationTemporality.DELTA);
-        });
-
-        it('should return CUMULATIVE for OBSERVABLE_GAUGE', () => {
-            expect(exporter.selectAggregationTemporality(InstrumentType.OBSERVABLE_GAUGE))
-                .toBe(AggregationTemporality.CUMULATIVE);
-        });
-
-        it('should return CUMULATIVE for OBSERVABLE_COUNTER', () => {
-            expect(exporter.selectAggregationTemporality(InstrumentType.OBSERVABLE_COUNTER))
-                .toBe(AggregationTemporality.CUMULATIVE);
-        });
-
-        it('should return CUMULATIVE for GAUGE', () => {
-            expect(exporter.selectAggregationTemporality(InstrumentType.GAUGE))
-                .toBe(AggregationTemporality.CUMULATIVE);
+        it('should return CUMULATIVE for all instrument types', () => {
+            for (const instrumentType of [
+                InstrumentType.COUNTER,
+                InstrumentType.HISTOGRAM,
+                InstrumentType.OBSERVABLE_GAUGE,
+                InstrumentType.OBSERVABLE_COUNTER,
+                InstrumentType.GAUGE,
+            ]) {
+                expect(exporter.selectAggregationTemporality(instrumentType))
+                    .toBe(AggregationTemporality.CUMULATIVE);
+            }
         });
     });
 

@@ -57,9 +57,9 @@ class ComprehendMetricsExporter(MetricExporter):
 
         super().__init__(
             preferred_temporality={
-                Counter: AggregationTemporality.DELTA,
+                Counter: AggregationTemporality.CUMULATIVE,
                 UpDownCounter: AggregationTemporality.CUMULATIVE,
-                HistogramInstrument: AggregationTemporality.DELTA,
+                HistogramInstrument: AggregationTemporality.CUMULATIVE,
                 ObservableCounter: AggregationTemporality.CUMULATIVE,
                 ObservableUpDownCounter: AggregationTemporality.CUMULATIVE,
                 ObservableGauge: AggregationTemporality.CUMULATIVE,
