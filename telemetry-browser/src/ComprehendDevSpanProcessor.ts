@@ -1,13 +1,19 @@
 import {sha256} from "@noble/hashes/sha2";
 import {utf8ToBytes} from "@noble/hashes/utils";
-import {Context} from "@opentelemetry/api";
+import {Context, SpanKind} from "@opentelemetry/api";
 import {ReadableSpan, Span, SpanProcessor} from "@opentelemetry/sdk-trace-web";
 import {
+    AttributeType,
+    CustomObservation,
+    CustomSpanObservationSpecification,
     HttpClientObservation,
     NewObservedHttpRequestMessage,
     NewObservedHttpServiceMessage,
     NewObservedServiceMessage,
-    ObservationInputMessage
+    ObservationInputMessage,
+    SpanMatcherRule,
+    TraceSpansMessage,
+    CustomMetricSpecification,
 } from "./wire-protocol";
 import {WebSocketConnection} from "./WebSocketConnection";
 
@@ -36,11 +42,17 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
     private observedInteractions: Map<string, Map<string, {
         httpRequest?: ObservedHttpRequest
     }>> = new Map();
-    private observationsSeq = 1;
+    private applicationContextSet = false;
+    private spanObservationSpecs: CustomSpanObservationSpecification[] = [];
 
-    constructor(options: { organization: string, token: string, debug?: boolean | ((message: string) => void) }) {
-        this.connection = new WebSocketConnection(options.organization, options.token,
-            options.debug === true ? console.log : options.debug === false ? undefined : options.debug);
+    constructor(connection: WebSocketConnection) {
+        this.connection = connection;
+    }
+
+    updateCustomMetrics(specs: CustomMetricSpecification[]): void {
+        this.spanObservationSpecs = specs.filter(
+            (s): s is CustomSpanObservationSpecification => s.type === 'span'
+        );
     }
 
     onStart(span: Span, parentContext: Context): void {
@@ -57,10 +69,15 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 this.processHttpRequest(currentService, attrs['http.url'] as string, span);
             }
         }
+
+        // Report trace span for every span
+        this.reportTraceSpan(span);
+
+        // Check custom span observation matching
+        this.checkCustomSpanMatching(span);
     }
 
     private discoverService(span: ReadableSpan): ObservedService | undefined {
-        // Look for an existing matching entry.
         const resAttrs = span.resource.attributes;
         const name = resAttrs['service.name'] as string | undefined;
         if (!name)
@@ -75,7 +92,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         if (existing)
             return existing;
 
-        // New; hash it and add it to the observed services.
         const idString = `service:${name}:${namespace ?? ''}:${environment ?? ''}`;
         const hash = hashIdString(idString);
         const newService: ObservedService = {
@@ -83,7 +99,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         };
         this.observedServices.push(newService);
 
-        // Ingest its existence.
         const message: NewObservedServiceMessage = {
             event: "new-entity",
             type: "service",
@@ -93,19 +108,18 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             ...(environment ? { environment } : {})
         };
         this.ingestMessage(message);
+
         return newService;
     }
 
     private processHttpRequest(currentService: ObservedService, url: string, span: ReadableSpan): void {
-        // Build identity based upon protocol, host, and port.
         const parsed = new URL(url);
-        const protocol = parsed.protocol.replace(':', ''); // Remove trailing colon
+        const protocol = parsed.protocol.replace(':', '');
         const host = parsed.hostname;
         const port = parsed.port ? parseInt(parsed.port) : (protocol === 'https' ? 443 : 80);
         const idString = `http-service:${protocol}:${host}:${port}`;
         const hash = hashIdString(idString);
 
-        // Ingest it if it's not already observed.
         let observedHttpService = this.observedHttpServices.find(s =>
             s.protocol === protocol && s.host === host && s.port === port
         );
@@ -113,7 +127,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             observedHttpService = { protocol, host, port, hash };
             this.observedHttpServices.push(observedHttpService);
 
-            // The existence of the service.
             const message: NewObservedHttpServiceMessage = {
                 event: "new-entity",
                 type: "http-service",
@@ -125,7 +138,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             this.ingestMessage(message);
         }
 
-        // Ingest the interaction if first observed.
         const interactions = this.getInteractions(currentService.hash, observedHttpService.hash);
         if (!interactions.httpRequest) {
             const idString = `http-request:${currentService.hash}:${observedHttpService.hash}`;
@@ -141,11 +153,10 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             this.ingestMessage(message);
         }
 
-        // Build and ingest observation.
         const attrs = span.attributes;
         const path = parsed.pathname || '/';
         const method = span.attributes['http.method'] as string;
-        if (!method) // Really should always be there
+        if (!method)
             return;
         const status = attrs['http.status_code'] as number | undefined;
         const duration = span.duration;
@@ -153,9 +164,12 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         const requestBytes = attrs['http.request_content_length'] as number | undefined;
         const responseBytes = attrs['http.response_content_length'] as number | undefined;
         const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+        const { traceId, spanId } = getSpanContext(span);
         const observation: HttpClientObservation = {
             type: "http-client",
             subject: interactions.httpRequest.hash,
+            spanId,
+            traceId,
             timestamp: span.startTime,
             path,
             method,
@@ -165,14 +179,64 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             ...(requestBytes !== undefined ? { requestBytes } : {}),
             ...(responseBytes !== undefined ? { responseBytes } : {}),
             ...(errorMessage ? { errorMessage } : {}),
-            ...(errorType ? {  errorType } : {}),
+            ...(errorType ? { errorType } : {}),
             ...(stack ? { stack } : {})
         };
         this.ingestMessage({
             event: "observations",
-            seq: this.observationsSeq++,
+            seq: this.connection.nextSeq(),
             observations: [observation]
         });
+    }
+
+    private reportTraceSpan(span: ReadableSpan): void {
+        const { traceId, spanId } = getSpanContext(span);
+        const parent = getParentSpanId(span);
+        const traceSpanMessage: TraceSpansMessage = {
+            event: "tracespans",
+            seq: this.connection.nextSeq(),
+            data: [{
+                trace: traceId,
+                span: spanId,
+                parent,
+                name: span.name,
+                timestamp: span.startTime,
+            }]
+        };
+        this.ingestMessage(traceSpanMessage);
+    }
+
+    private checkCustomSpanMatching(span: ReadableSpan): void {
+        for (const spec of this.spanObservationSpecs) {
+            if (matchSpanRule(span, spec.rule)) {
+                const { traceId, spanId } = getSpanContext(span);
+                const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+                const collectedAttrs: Record<string, AttributeType> = {};
+                for (const [key, value] of Object.entries(span.attributes)) {
+                    if (value !== undefined) {
+                        collectedAttrs[key] = value as AttributeType;
+                    }
+                }
+                const observation: CustomObservation = {
+                    type: "custom",
+                    subject: spec.subject,
+                    id: spec.subject,
+                    spanId,
+                    traceId,
+                    timestamp: span.startTime,
+                    duration: span.duration,
+                    attributes: collectedAttrs,
+                    ...(errorMessage ? { errorMessage } : {}),
+                    ...(errorType ? { errorType } : {}),
+                    ...(stack ? { stack } : {}),
+                };
+                this.ingestMessage({
+                    event: "observations",
+                    seq: this.connection.nextSeq(),
+                    observations: [observation]
+                });
+            }
+        }
     }
 
     private getInteractions(from: string, to: string) {
@@ -197,7 +261,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
     }
 
     async shutdown(): Promise<void> {
-        this.connection.close()
     }
 }
 
@@ -207,8 +270,18 @@ function hashIdString(idString: string) {
         .join('');
 }
 
-/** Try pretty hard to get error info out of a span, if it has any. Handles it being there as an event,
- * directly on the span with error semantics, and some other more ad-hoc cases. */
+function getSpanContext(span: ReadableSpan): { traceId: string, spanId: string } {
+    const ctx = span.spanContext?.();
+    return {
+        traceId: ctx?.traceId ?? '',
+        spanId: ctx?.spanId ?? '',
+    };
+}
+
+function getParentSpanId(span: ReadableSpan): string {
+    return (span as any).parentSpanContext?.spanId ?? '';
+}
+
 function extractErrorInfo(span: ReadableSpan): {
     message?: string;
     type?: string;
@@ -216,7 +289,6 @@ function extractErrorInfo(span: ReadableSpan): {
 } {
     const attrs = span.attributes;
 
-    // Try to extract from a structured 'exception' event, as it should have more detail
     const exceptionEvent = span.events.find(e => e.name === 'exception');
     if (exceptionEvent?.attributes) {
         const message = exceptionEvent.attributes['exception.message'] as string | undefined;
@@ -227,7 +299,6 @@ function extractErrorInfo(span: ReadableSpan): {
         }
     }
 
-    // Fallback to attributes directly on the span.
     const isError = span.status.code === 2;
     const message =
         (attrs['exception.message'] as string | undefined) ??
@@ -244,4 +315,29 @@ function extractErrorInfo(span: ReadableSpan): {
         type,
         stack
     };
+}
+
+export function matchSpanRule(span: ReadableSpan, rule: SpanMatcherRule): boolean {
+    switch (rule.kind) {
+        case 'type': {
+            const kindMap: Record<string, SpanKind> = {
+                'client': SpanKind.CLIENT,
+                'server': SpanKind.SERVER,
+                'internal': SpanKind.INTERNAL,
+            };
+            return span.kind === kindMap[rule.value];
+        }
+        case 'attribute-present':
+            return span.attributes[rule.key] !== undefined;
+        case 'attribute-absent':
+            return span.attributes[rule.key] === undefined;
+        case 'attribute-equals':
+            return String(span.attributes[rule.key]) === rule.value;
+        case 'attribute-not-equals':
+            return String(span.attributes[rule.key]) !== rule.value;
+        case 'all':
+            return rule.rules.every(r => matchSpanRule(span, r));
+        case 'any':
+            return rule.rules.some(r => matchSpanRule(span, r));
+    }
 }

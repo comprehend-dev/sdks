@@ -1,6 +1,14 @@
 # @comprehend/telemetry-browser
 
-Integration of comprehend.dev with OpenTelemetry in browser environments. This package enables automatic collection of network request telemetry data from web applications to provide live architecture insights.
+Integration of comprehend.dev in browser environments, for both architectural
+and product metrics. This builds upon OpenTelemetry for what it provides, and
+adds some additinal mechanisms for what isn't yet standardized or doesn't fit
+naturally with OpenTelmetry.
+
+Functionality includes automatic collection of network request telemetry data,
+collection of custom metrics (configured on comprehend.dev), view tracking,
+and activities (for tracking, for instance, signup flows or user behavior in
+a given area of the application; these are also configured on comprehend.dev).
 
 ## Installation
 
@@ -8,35 +16,51 @@ Integration of comprehend.dev with OpenTelemetry in browser environments. This p
 npm install @comprehend/telemetry-browser
 ```
 
+### Peer Dependencies
+
+```bash
+npm install @opentelemetry/api @opentelemetry/sdk-trace-web @opentelemetry/core @opentelemetry/sdk-metrics
+```
+
 ## Quick Start
 
 ```typescript
-import { ComprehendDevSpanProcessor } from '@comprehend/telemetry-browser';
+import { ComprehendSDK } from '@comprehend/telemetry-browser';
 import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
 import { getWebAutoInstrumentations } from '@opentelemetry/auto-instrumentations-web';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
-import { resourceFromAttributes } from "@opentelemetry/resources";
+import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 
-// Initialize the tracer provider with the comprehend.dev span exporter
-const provider = new WebTracerProvider({
-    resource: resourceFromAttributes({
-        "service.name": "web-fronted" // Set this to what you prefer
-    }),
-    spanProcessors: [new ComprehendDevSpanProcessor({
-        organization: 'your-org-name',
-        token: 'your-api-token',
-        debug: false // Set to true for debugging
-    })]
+// Initialize the SDK
+const sdk = new ComprehendSDK({
+    organization: 'your-org-name',
+    token: 'your-api-token',
+    serviceName: 'web-frontend',
+    // serviceNamespace: 'production',  // Optional
+    // environment: 'prod',             // Optional
+    // debug: true,                     // Optional: enable debug logging
 });
 
-// Register the tracer provider
+// Set up tracing
+const provider = new WebTracerProvider({
+    spanProcessors: [sdk.getSpanProcessor()]
+});
 provider.register();
+
+// Set up metrics (optional)
+const meterProvider = new MeterProvider({
+    readers: [
+        new PeriodicExportingMetricReader({
+            exporter: sdk.getMetricsExporter(),
+            exportIntervalMillis: 30000,
+        }),
+    ],
+});
 
 // Enable automatic instrumentation for browser
 registerInstrumentations({
     instrumentations: [
         getWebAutoInstrumentations({
-            // Configure which instrumentations to enable
             '@opentelemetry/instrumentation-fetch': {},
             '@opentelemetry/instrumentation-xml-http-request': {},
         }),
@@ -44,41 +68,99 @@ registerInstrumentations({
 });
 ```
 
-## What it Tracks
+## Features
 
-The telemetry browser package automatically captures:
+### Automatic View Tracking
+
+The SDK automatically tracks page navigations by hooking into the History API (`pushState`, `replaceState`) and the `popstate` event. Each navigation creates a new view context with the current URL, enabling per-page telemetry analysis.
+
+### Activity Context
+
+Track user activities (e.g., editing a document, viewing a dashboard) to correlate telemetry with what the user is doing:
+
+```typescript
+// Start an activity
+sdk.startActivity('editing-document', { documentId: 'doc-123' });
+
+// Start a session-persisted activity (survives page reloads)
+sdk.startActivity('editing-document', { documentId: 'doc-123' }, 'session');
+
+// End the current activity
+sdk.endActivity();
+```
+
+The activity ID and attributes are to be defined in the comprehend.dev product document. Actions taken on the UI are recorded as custom metrics, and correlated automatically with the ongoing activity.
+
+Session-persisted activities are stored in `sessionStorage` and automatically resumed when the SDK initializes. This is not the default, but is useful for tracking flows where the user has to leave the application for some time, for example to complete an OAuth flow in a third party system.
+
+### Custom Metrics
+
+The SDK supports server-driven custom metric collection. Custom metric specifications are received from comprehend.dev and automatically applied to both the span processor (for span-based observations) and the metrics exporter (for timeseries/cumulative metrics).
+
+### Trace Spans
+
+Every span processed by the SDK is reported as a trace span, enabling distributed trace visualization.
+
+### Browser Attributes
+
+The SDK automatically collects browser attributes per OpenTelemetry semantic conventions:
+
+- `user_agent.original` - The full user agent string
+- `browser.language` - The browser's language setting
+- `browser.platform` - The platform (via `navigator.userAgentData`)
+- `browser.mobile` - Whether the browser is on a mobile device
+- `browser.brands` - Browser brand information
+
+## What it Tracks
 
 - **Network Requests**: HTTP calls made via `fetch()` and `XMLHttpRequest`
 - **Service Discovery**: Identifies your browser application as a service
 - **Request Metrics**: Duration, status codes, request/response sizes
 - **Error Information**: Captures and reports network errors
+- **Trace Spans**: Full distributed tracing support with span/trace IDs
+- **Custom Observations**: Server-driven span matching for custom metrics
+- **View Navigation**: Automatic tracking of page navigations
+- **Activity Context**: User activity correlation
 
-## Configuration Options
+## API Reference
 
-### ComprehendDevSpanProcessor Options
+### ComprehendSDK
 
 ```typescript
-interface Options {
+const sdk = new ComprehendSDK({
     organization: string;          // Your comprehend.dev organization name
-    token: string;                // Your API token
+    token: string;                 // Your API token
+    serviceName: string;           // Name for your browser application
+    serviceNamespace?: string;     // Optional service namespace
+    environment?: string;          // Optional deployment environment
     debug?: boolean | ((message: string) => void); // Debug logging
-}
+});
+
+sdk.getSpanProcessor();     // Returns a SpanProcessor for OpenTelemetry
+sdk.getMetricsExporter();   // Returns a PushMetricExporter for OpenTelemetry
+
+sdk.startActivity(activityId: string, attributes?: Record<string, AttributeType>, lifetime?: 'session');
+sdk.endActivity();
+
+await sdk.shutdown();       // Clean shutdown: ends contexts, closes connection
 ```
 
 ### Debug Mode
 
 ```typescript
 // Boolean debug (logs to console)
-new ComprehendDevSpanProcessor({
+const sdk = new ComprehendSDK({
     organization: 'my-org',
     token: 'token-123',
+    serviceName: 'my-app',
     debug: true
 });
 
 // Custom debug function
-new ComprehendDevSpanProcessor({
+const sdk = new ComprehendSDK({
     organization: 'my-org',
     token: 'token-123',
+    serviceName: 'my-app',
     debug: (message) => console.log('[Telemetry]', message)
 });
 ```
@@ -89,6 +171,7 @@ This package supports modern browsers with:
 
 - ECMAScript 2022 features
 - WebSocket API
+- `crypto.randomUUID()` support
 - Fetch API and XMLHttpRequest
 
 ## Security

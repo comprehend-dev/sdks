@@ -12,9 +12,9 @@ class MockWebSocket {
     public onmessage: ((event: MessageEvent) => void) | null = null;
     public onclose: ((event: CloseEvent) => void) | null = null;
     public onerror: ((event: Event) => void) | null = null;
+    public sent: string[] = [];
 
     constructor(public url: string) {
-        // Simulate async connection
         setTimeout(() => {
             this.readyState = MockWebSocket.OPEN;
             this.onopen?.(new Event('open'));
@@ -25,6 +25,7 @@ class MockWebSocket {
         if (this.readyState !== MockWebSocket.OPEN) {
             throw new Error('WebSocket is not open');
         }
+        this.sent.push(data);
     }
 
     close() {
@@ -32,8 +33,8 @@ class MockWebSocket {
         this.onclose?.(new CloseEvent('close', { code: 1000, reason: 'Normal closure' }));
     }
 
-    simulateError() {
-        this.onerror?.(new Event('error'));
+    simulateMessage(data: any) {
+        this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }));
     }
 
     simulateClose(code: number, reason: string) {
@@ -42,17 +43,16 @@ class MockWebSocket {
     }
 }
 
-// Mock global WebSocket
 (global as any).WebSocket = MockWebSocket;
 
 describe('WebSocketConnection', () => {
-    let debugMessages: string[];
-    const mockDebug = (message: string) => {
-        debugMessages.push(message);
+    let logMessages: string[];
+    const mockLogger = (message: string) => {
+        logMessages.push(message);
     };
 
     beforeEach(() => {
-        debugMessages = [];
+        logMessages = [];
         jest.clearAllTimers();
         jest.useFakeTimers();
     });
@@ -61,50 +61,268 @@ describe('WebSocketConnection', () => {
         jest.useRealTimers();
     });
 
-    it('should connect successfully', async () => {
-        const connection = new WebSocketConnection('test-org', 'test-token', mockDebug);
-        
-        // Wait for connection to open
+    it('should connect and send init with protocol version 2', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
         jest.advanceTimersByTime(20);
 
-        expect(debugMessages).toContain('WebSocket connected');
+        expect(logMessages).toContain('WebSocket connected. Sending init/auth message.');
+        const ws = (connection as any).ws as MockWebSocket;
+        expect(ws.sent.length).toBe(1);
+        const initMsg = JSON.parse(ws.sent[0]);
+        expect(initMsg).toMatchObject({
+            event: 'init',
+            protocolVersion: 2,
+            token: 'test-token',
+        });
     });
 
-    it('should queue messages when not connected', () => {
-        const connection = new WebSocketConnection('test-org', 'test-token', mockDebug);
-        
-        // Send message before connection is open
+    it('should call onAuthorized when ack-authorized received', () => {
+        const onAuthorized = jest.fn();
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+            onAuthorized,
+        });
+
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        expect(onAuthorized).toHaveBeenCalledWith({ type: 'ack-authorized', customMetrics: [] });
+    });
+
+    it('should queue entities before auth and replay after auth', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
+        // Send entity before connection
         connection.sendMessage({
             event: 'new-entity',
             type: 'service',
-            hash: 'test-hash'
-        });
+            hash: 'svc-hash',
+            name: 'my-service',
+        } as any);
 
-        expect(debugMessages).toContain('WebSocket not ready, queuing message');
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        // At this point only init was sent (entity queued because not authorized yet)
+        expect(ws.sent.length).toBe(1);
+
+        // Authorize
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        // Entity should be replayed
+        const entityMessages = ws.sent.filter(s => {
+            const msg = JSON.parse(s);
+            return msg.event === 'new-entity';
+        });
+        expect(entityMessages.length).toBe(1);
     });
 
-    it('should handle connection close and attempt reconnection', () => {
-        const connection = new WebSocketConnection('test-org', 'test-token', mockDebug);
-        
-        // Wait for initial connection
+    it('should handle ack-observed by removing from unacknowledged', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
         jest.advanceTimersByTime(20);
-        
-        // Simulate connection close
+        const ws = (connection as any).ws as MockWebSocket;
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        connection.sendMessage({
+            event: 'new-entity',
+            type: 'service',
+            hash: 'svc-hash',
+            name: 'my-service',
+        } as any);
+
+        // Acknowledge it
+        ws.simulateMessage({ type: 'ack-observed', hash: 'svc-hash' });
+
+        // Verify it was removed from unacknowledged
+        const unack = (connection as any).unacknowledgedObserved;
+        expect(unack.has('svc-hash')).toBe(false);
+    });
+
+    it('should handle custom-metric-change', () => {
+        const onCustomMetricChange = jest.fn();
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+            onCustomMetricChange,
+        });
+
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        ws.simulateMessage({
+            type: 'custom-metric-change',
+            customMetrics: [{ type: 'span', rule: { kind: 'type', value: 'client' }, subject: 'sub' }]
+        });
+
+        expect(onCustomMetricChange).toHaveBeenCalledWith([
+            { type: 'span', rule: { kind: 'type', value: 'client' }, subject: 'sub' }
+        ]);
+    });
+
+    it('should generate incrementing seq numbers', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+        });
+
+        expect(connection.nextSeq()).toBe(1);
+        expect(connection.nextSeq()).toBe(2);
+        expect(connection.nextSeq()).toBe(3);
+    });
+
+    it('should reconnect on close', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
+        jest.advanceTimersByTime(20);
         const ws = (connection as any).ws as MockWebSocket;
         ws.simulateClose(1006, 'Connection lost');
 
-        expect(debugMessages.some(msg => msg.includes('WebSocket closed'))).toBeTruthy();
-        expect(debugMessages.some(msg => msg.includes('Reconnecting in'))).toBeTruthy();
+        expect(logMessages.some(msg => msg.includes('Reconnecting in'))).toBeTruthy();
     });
 
-    it('should close connection cleanly', () => {
-        const connection = new WebSocketConnection('test-org', 'test-token', mockDebug);
-        
-        // Wait for connection to open
+    it('should replay contexts on reconnect', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
+        jest.advanceTimersByTime(20);
+        const ws1 = (connection as any).ws as MockWebSocket;
+        ws1.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        // Set application context
+        connection.setApplicationContext('svc-hash', 'corr-id', 'http://example.com', { key: 'val' });
+
+        // Simulate disconnect
+        ws1.simulateClose(1006, 'gone');
+
+        // Advance past reconnect delay
+        jest.advanceTimersByTime(1100);
+        const ws2 = (connection as any).ws as MockWebSocket;
+
+        // Authorize on new connection
+        ws2.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        // Application context should be replayed
+        const contextMessages = ws2.sent.filter(s => {
+            const msg = JSON.parse(s);
+            return msg.event === 'context-start' && msg.type === 'application';
+        });
+        expect(contextMessages.length).toBe(1);
+        const ctx = JSON.parse(contextMessages[0]);
+        expect(ctx).toMatchObject({
+            event: 'context-start',
+            type: 'application',
+            serviceEntityHash: 'svc-hash',
+            correlationId: 'corr-id',
+        });
+    });
+
+    it('should not reconnect after close()', () => {
+        const connection = new WebSocketConnection({
+            organization: 'test-org',
+            token: 'test-token',
+            logger: mockLogger,
+        });
+
         jest.advanceTimersByTime(20);
 
         connection.close();
+        logMessages.length = 0;
 
-        expect(debugMessages.some(msg => msg.includes('WebSocket closed'))).toBeTruthy();
+        jest.advanceTimersByTime(5000);
+        expect(logMessages.filter(msg => msg.includes('Attempting to connect')).length).toBe(0);
+    });
+
+    describe('view context', () => {
+        it('should start and end view', () => {
+            const connection = new WebSocketConnection({
+                organization: 'test-org',
+                token: 'test-token',
+                logger: mockLogger,
+            });
+
+            jest.advanceTimersByTime(20);
+            const ws = (connection as any).ws as MockWebSocket;
+            ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+            connection.startView('http://example.com/page1');
+
+            const viewStart = ws.sent.find(s => {
+                const msg = JSON.parse(s);
+                return msg.event === 'context-start' && msg.type === 'view';
+            });
+            expect(viewStart).toBeDefined();
+            expect(JSON.parse(viewStart!)).toMatchObject({
+                type: 'view',
+                url: 'http://example.com/page1',
+            });
+
+            connection.endView();
+
+            const viewEnd = ws.sent.find(s => {
+                const msg = JSON.parse(s);
+                return msg.event === 'context-end';
+            });
+            expect(viewEnd).toBeDefined();
+        });
+    });
+
+    describe('activity context', () => {
+        it('should start and end activity', () => {
+            const connection = new WebSocketConnection({
+                organization: 'test-org',
+                token: 'test-token',
+                logger: mockLogger,
+            });
+
+            jest.advanceTimersByTime(20);
+            const ws = (connection as any).ws as MockWebSocket;
+            ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+            connection.startActivity('edit-task', 'corr-123', { foo: 'bar' });
+
+            const activityStart = ws.sent.find(s => {
+                const msg = JSON.parse(s);
+                return msg.event === 'context-start' && msg.type === 'activity';
+            });
+            expect(activityStart).toBeDefined();
+            expect(JSON.parse(activityStart!)).toMatchObject({
+                type: 'activity',
+                activityId: 'edit-task',
+                correlationId: 'corr-123',
+                attributes: { foo: 'bar' },
+            });
+
+            connection.endActivity();
+
+            const activityEnd = ws.sent.filter(s => {
+                const msg = JSON.parse(s);
+                return msg.event === 'context-end';
+            });
+            expect(activityEnd.length).toBe(1);
+        });
     });
 });

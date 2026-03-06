@@ -1,20 +1,97 @@
-import {HrTime} from "@opentelemetry/api";
+export type HrTime = [number, number]; // [seconds, nanoseconds]
 
-export type ObservationInputMessage = InitMessage | NewObservedEntityMessage | NewObservedInteractionMessage | ObservationMessage;
-export type ObservationOutputMessage = InitAck | ObservedAck | ObservationsAck;
+export type AttributeType = string | number | boolean;
 
+export type ObservationInputMessage = InitMessage | StartContextMessage | EndContextMessage
+                                      | NewObservedEntityMessage | NewObservedInteractionMessage
+                                      | ObservationMessage | TimeSeriesMetricsMessage | CumulativeMetricsMessage
+                                      | TraceSpansMessage;
+export type ObservationOutputMessage = InitAck | ContextAck | CustomMetricChange | ObservedAck | ObservationsAck
+                                       | TimeSeriesMetricsAck | CumulativeMetricsAck | TraceSpansAck;
+
+
+// Initialization
 
 export interface InitMessage {
     event: "init";
-    protocolVersion: 1;
+    protocolVersion: 2;
     token: string;
 }
 
+export interface InitAck {
+    type: "ack-authorized";
+    customMetrics: CustomMetricSpecification[];
+}
+
+
+// Contexts
+
+interface BaseStartContextMessage {
+    event: "context-start";
+    seq: number;
+    timestamp: HrTime;
+    ingestionId: string;
+    type: string;
+}
+
+export interface StartApplicationContext extends BaseStartContextMessage {
+    type: "application";
+    serviceEntityHash: string;
+    correlationId: string;
+    url?: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface StartSessionContextMessage extends BaseStartContextMessage {
+    type: "session";
+    sessionId: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface StartViewContextMessage extends BaseStartContextMessage {
+    type: "view";
+    correlationId: string;
+    url: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface StartActivityContextMessage extends BaseStartContextMessage {
+    type: "activity";
+    correlationId: string;
+    activityId: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export type StartContextMessage = StartApplicationContext | StartSessionContextMessage |
+                                  StartViewContextMessage | StartActivityContextMessage;
+
+export interface EndContextMessage {
+    event: "context-end";
+    seq: number;
+    timestamp: HrTime;
+    ingestionId: string;
+}
+
+export interface ContextAck {
+    type: "ack-context";
+    seq: number;
+}
+
+
+// Observed entities
 
 export interface NewObservedEntityMessage {
     event: "new-entity";
-    type: string;
     hash: string;
+    type: string;
 }
 
 export interface NewObservedServiceMessage extends NewObservedEntityMessage {
@@ -31,13 +108,20 @@ export interface NewObservedHttpServiceMessage extends NewObservedEntityMessage 
     port: number;
 }
 
+export interface ObservedAck {
+    type: "ack-observed";
+    hash: string;
+}
+
+
+// Observed interactions
 
 export interface NewObservedInteractionMessage {
     event: "new-interaction";
-    type: string;
     hash: string;
     from: string;
     to: string;
+    type: string;
 }
 
 export interface NewObservedHttpRequestMessage extends NewObservedInteractionMessage {
@@ -45,22 +129,26 @@ export interface NewObservedHttpRequestMessage extends NewObservedInteractionMes
 }
 
 
+// Observations
+
 export interface ObservationMessage {
     event: "observations";
     seq: number;
     observations: Array<Observation>;
 }
 
-export interface Observation {
-    type: string;
-    subject: string; // Hash of the entity or interaction the observation relates to
+interface BaseObservation {
+    subject: string;
+    spanId: string;
+    traceId: string;
     timestamp: HrTime;
     errorMessage?: string;
     errorType?: string;
     stack?: string;
+    type: string;
 }
 
-export interface HttpClientObservation extends Observation {
+export interface HttpClientObservation extends BaseObservation {
     type: "http-client";
     path: string;
     method: string;
@@ -71,17 +159,130 @@ export interface HttpClientObservation extends Observation {
     responseBytes?: number;
 }
 
-
-export interface InitAck {
-    type: "ack-authorized";
+export interface CustomObservation extends BaseObservation {
+    type: "custom";
+    id: string;
+    duration?: HrTime;
+    attributes: {
+        [key: string]: AttributeType
+    };
 }
 
-export interface ObservedAck {
-    type: "ack-observed";
-    hash: string;
-}
+export type Observation = HttpClientObservation | CustomObservation;
 
 export interface ObservationsAck {
     type: "ack-observations";
     seq: number;
 }
+
+
+// Time series metrics
+
+export interface TimeSeriesMetricsMessage {
+    event: "timeseries";
+    seq: number;
+    data: TimeSeriesDataPoint[];
+}
+
+export interface TimeSeriesDataPoint {
+    subject: string;
+    type: string;
+    timestamp: HrTime;
+    value: number;
+    unit: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface TimeSeriesMetricsAck {
+    type: "ack-timeseries";
+    seq: number;
+}
+
+
+// Cumulative metrics
+
+export interface CumulativeMetricsMessage {
+    event: "cumulative";
+    seq: number;
+    data: CumulativeDataPoint[];
+}
+
+export interface CumulativeDataPoint {
+    subject: string;
+    type: string;
+    timestamp: HrTime;
+    value: number;
+    unit: string;
+    attributes: {
+        [key: string]: AttributeType
+    };
+}
+
+export interface CumulativeMetricsAck {
+    type: "ack-cumulative";
+    seq: number;
+}
+
+
+// Trace spans
+
+export interface TraceSpansMessage {
+    event: "tracespans";
+    seq: number;
+    data: TraceSpan[];
+}
+
+export interface TraceSpan {
+    trace: string;
+    span: string;
+    parent: string;
+    name: string;
+    timestamp: HrTime;
+}
+
+export interface TraceSpansAck {
+    type: "ack-tracespans";
+    seq: number;
+}
+
+
+// Custom metrics collection specification
+
+export interface CustomMetricChange {
+    type: "custom-metric-change";
+    customMetrics: CustomMetricSpecification[];
+}
+
+export type CustomMetricSpecification = CustomCumulativeMetricSpecification | CustomTimeSeriesMetricSpecification |
+                                        CustomSpanObservationSpecification;
+
+export interface CustomCumulativeMetricSpecification {
+    type: "cumulative";
+    id: string;
+    attributes: string[];
+    subject: string;
+}
+
+export interface CustomTimeSeriesMetricSpecification {
+    type: "timeseries";
+    id: string;
+    attributes: string[];
+    subject: string;
+}
+
+export interface CustomSpanObservationSpecification {
+    type: "span";
+    rule: SpanMatcherRule;
+    subject: string;
+}
+
+export type SpanMatcherRule =
+    | { kind: "type", value: "client" | "server" | "internal" }
+    | { kind: "attribute-present", key: string }
+    | { kind: "attribute-absent", key: string }
+    | { kind: "attribute-equals", key: string, value: string }
+    | { kind: "attribute-not-equals", key: string, value: string }
+    | { kind: "all", rules: SpanMatcherRule[] }
+    | { kind: "any", rules: SpanMatcherRule[] };

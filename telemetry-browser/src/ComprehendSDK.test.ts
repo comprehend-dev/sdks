@@ -1,0 +1,248 @@
+import { ComprehendSDK } from './ComprehendSDK';
+import { WebSocketConnection } from './WebSocketConnection';
+
+// Mock WebSocketConnection
+jest.mock('./WebSocketConnection');
+const MockedWebSocketConnection = WebSocketConnection as jest.MockedClass<typeof WebSocketConnection>;
+
+const SESSION_STORAGE_KEY = 'comprehend-activity';
+
+describe('ComprehendSDK', () => {
+    let mockConnection: {
+        setApplicationContext: jest.Mock;
+        startView: jest.Mock;
+        endView: jest.Mock;
+        startActivity: jest.Mock;
+        endActivity: jest.Mock;
+        setSession: jest.Mock;
+        sendEndContext: jest.Mock;
+        sendMessage: jest.Mock;
+        nextSeq: jest.Mock;
+        close: jest.Mock;
+    };
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        sessionStorage.clear();
+
+        mockConnection = {
+            setApplicationContext: jest.fn(),
+            startView: jest.fn(),
+            endView: jest.fn(),
+            startActivity: jest.fn(),
+            endActivity: jest.fn(),
+            setSession: jest.fn(),
+            sendEndContext: jest.fn(),
+            sendMessage: jest.fn(),
+            nextSeq: jest.fn(() => 1),
+            close: jest.fn(),
+        };
+        MockedWebSocketConnection.mockImplementation(() => mockConnection as any);
+    });
+
+    it('should create connection with correct options', () => {
+        new ComprehendSDK({
+            organization: 'test-org',
+            token: 'test-token',
+            serviceName: 'my-app',
+        });
+
+        expect(MockedWebSocketConnection).toHaveBeenCalledTimes(1);
+        const constructorArgs = MockedWebSocketConnection.mock.calls[0][0];
+        expect(constructorArgs.organization).toBe('test-org');
+        expect(constructorArgs.token).toBe('test-token');
+    });
+
+    it('should set application context on construction', () => {
+        new ComprehendSDK({
+            organization: 'test-org',
+            token: 'test-token',
+            serviceName: 'my-app',
+        });
+
+        expect(mockConnection.setApplicationContext).toHaveBeenCalledTimes(1);
+        const args = mockConnection.setApplicationContext.mock.calls[0];
+        expect(args[0]).toEqual(expect.any(String)); // serviceEntityHash
+        expect(args[1]).toEqual(expect.any(String)); // correlationId
+    });
+
+    it('should start initial view', () => {
+        new ComprehendSDK({
+            organization: 'test-org',
+            token: 'test-token',
+            serviceName: 'my-app',
+        });
+
+        expect(mockConnection.startView).toHaveBeenCalledTimes(1);
+    });
+
+    it('should return span processor', () => {
+        const sdk = new ComprehendSDK({
+            organization: 'test-org',
+            token: 'test-token',
+            serviceName: 'my-app',
+        });
+
+        const sp = sdk.getSpanProcessor();
+        expect(sp).toBeDefined();
+        // Should return same instance on second call
+        expect(sdk.getSpanProcessor()).toBe(sp);
+    });
+
+    it('should return metrics exporter', () => {
+        const sdk = new ComprehendSDK({
+            organization: 'test-org',
+            token: 'test-token',
+            serviceName: 'my-app',
+        });
+
+        const me = sdk.getMetricsExporter();
+        expect(me).toBeDefined();
+        expect(sdk.getMetricsExporter()).toBe(me);
+    });
+
+    describe('activity management', () => {
+        it('should start activity', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing');
+
+            expect(mockConnection.startActivity).toHaveBeenCalledWith(
+                'editing',
+                expect.any(String), // correlationId
+                undefined,
+            );
+        });
+
+        it('should end current activity before starting new one', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing');
+            sdk.startActivity('reviewing');
+
+            expect(mockConnection.endActivity).toHaveBeenCalledTimes(1);
+            expect(mockConnection.startActivity).toHaveBeenCalledTimes(2);
+        });
+
+        it('should end activity', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing');
+            sdk.endActivity();
+
+            expect(mockConnection.endActivity).toHaveBeenCalledTimes(1);
+        });
+
+        it('should persist session activity to sessionStorage', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing', undefined, 'session');
+
+            const stored = sessionStorage.getItem(SESSION_STORAGE_KEY);
+            expect(stored).not.toBeNull();
+            const parsed = JSON.parse(stored!);
+            expect(parsed.activityId).toBe('editing');
+            expect(parsed.correlationId).toEqual(expect.any(String));
+        });
+
+        it('should clear session activity on end', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing', undefined, 'session');
+            expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).not.toBeNull();
+
+            sdk.endActivity();
+            expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+        });
+
+        it('should resume persisted activity from sessionStorage', () => {
+            sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
+                correlationId: 'persisted-corr',
+                activityId: 'persisted-task',
+            }));
+
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            expect(mockConnection.startActivity).toHaveBeenCalledWith(
+                'persisted-task',
+                'persisted-corr',
+            );
+        });
+    });
+
+    describe('shutdown', () => {
+        it('should end contexts and close connection', async () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            await sdk.shutdown();
+
+            expect(mockConnection.endView).toHaveBeenCalled();
+            expect(mockConnection.close).toHaveBeenCalled();
+        });
+
+        it('should end activity on shutdown', async () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            sdk.startActivity('editing');
+            await sdk.shutdown();
+
+            expect(mockConnection.endActivity).toHaveBeenCalled();
+        });
+    });
+
+    describe('custom metrics distribution', () => {
+        it('should distribute custom metrics to span processor', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            const sp = sdk.getSpanProcessor();
+            const updateSpy = jest.spyOn(sp, 'updateCustomMetrics');
+
+            // Trigger onAuthorized callback
+            const constructorArgs = MockedWebSocketConnection.mock.calls[0][0];
+            constructorArgs.onAuthorized!({
+                type: 'ack-authorized' as const,
+                customMetrics: [{ type: 'span' as const, rule: { kind: 'type' as const, value: 'client' as const }, subject: 'sub' }],
+            });
+
+            expect(updateSpy).toHaveBeenCalledWith([
+                { type: 'span', rule: { kind: 'type', value: 'client' }, subject: 'sub' },
+            ]);
+        });
+    });
+});

@@ -1,6 +1,6 @@
 {
   "name": "@comprehend/telemetry-browser",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Integration of comprehend.dev with OpenTelemetry in browser environments.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -18,10 +18,15 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/core": "^2.0.0",
+    "@opentelemetry/sdk-metrics": "^2.0.0",
     "@opentelemetry/sdk-trace-web": "^2.0.1"
   },
   "devDependencies": {
     "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/core": "^2.0.0",
+    "@opentelemetry/resources": "^2.0.0",
+    "@opentelemetry/sdk-metrics": "^2.0.0",
     "@opentelemetry/sdk-trace-web": "^2.0.1",
     "@types/jest": "^29.5.14",
     "jest": "^29.7.0",
