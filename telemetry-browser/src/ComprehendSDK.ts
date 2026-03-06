@@ -6,6 +6,7 @@ import { ComprehendDevSpanProcessor } from './ComprehendDevSpanProcessor';
 import { ComprehendMetricsExporter } from './ComprehendMetricsExporter';
 
 export type LogFn = (message: string) => void;
+export type ViewAttributesFn = (url: string) => Record<string, AttributeType> | Promise<Record<string, AttributeType>>;
 
 const SESSION_STORAGE_KEY = 'comprehend-activity';
 
@@ -13,6 +14,7 @@ export class ComprehendSDK {
     private readonly connection: WebSocketConnection;
     private readonly serviceEntityHash: string;
     private readonly correlationId: string;
+    private readonly viewAttributesFn?: ViewAttributesFn;
     private spanProcessor: ComprehendDevSpanProcessor | null = null;
     private metricsExporter: ComprehendMetricsExporter | null = null;
     private customMetricListeners: Array<(specs: CustomMetricSpecification[]) => void> = [];
@@ -34,12 +36,14 @@ export class ComprehendSDK {
         serviceNamespace?: string,
         environment?: string,
         debug?: boolean | LogFn,
+        viewAttributes?: ViewAttributesFn,
     }) {
         const logger = options.debug === true ? console.log
                       : options.debug === false ? undefined
                       : options.debug;
 
         this.correlationId = crypto.randomUUID();
+        this.viewAttributesFn = options.viewAttributes;
 
         // Compute service entity hash
         const idString = `service:${options.serviceName}:${options.serviceNamespace ?? ''}:${options.environment ?? ''}`;
@@ -86,7 +90,7 @@ export class ComprehendSDK {
 
         // Start initial view
         if (typeof window !== 'undefined') {
-            this.connection.startView(window.location.href);
+            this.startViewWithAttributes(window.location.href);
             this.hookHistoryApi();
         }
 
@@ -111,6 +115,22 @@ export class ComprehendSDK {
         }
     }
 
+    private startViewWithAttributes(url: string): void {
+        if (!this.viewAttributesFn) {
+            this.connection.startView(url);
+            return;
+        }
+        const result = this.viewAttributesFn(url);
+        if (result instanceof Promise) {
+            result.then(
+                (attrs) => this.connection.startView(url, attrs),
+                () => this.connection.startView(url),
+            );
+        } else {
+            this.connection.startView(url, result);
+        }
+    }
+
     private hookHistoryApi(): void {
         if (typeof window === 'undefined') return;
 
@@ -119,7 +139,7 @@ export class ComprehendSDK {
 
         const onNavigation = () => {
             this.connection.endView();
-            this.connection.startView(window.location.href);
+            this.startViewWithAttributes(window.location.href);
         };
 
         history.pushState = (...args: Parameters<typeof history.pushState>) => {

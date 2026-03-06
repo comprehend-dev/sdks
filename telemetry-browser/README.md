@@ -74,6 +74,27 @@ registerInstrumentations({
 
 The SDK automatically tracks page navigations by hooking into the History API (`pushState`, `replaceState`) and the `popstate` event. Each navigation creates a new view context with the current URL, enabling per-page telemetry analysis.
 
+You can optionally provide a `viewAttributes` function to extract structured data from URLs and attach it to view contexts:
+
+```typescript
+const sdk = new ComprehendSDK({
+    organization: 'your-org-name',
+    token: 'your-api-token',
+    serviceName: 'web-frontend',
+    viewAttributes: (url) => {
+        const path = new URL(url).pathname;
+        const parts = path.split('/').filter(Boolean);
+        // e.g. /acme-corp/settings -> { org: 'acme-corp', section: 'settings' }
+        return {
+            ...(parts[0] ? { org: parts[0] } : {}),
+            ...(parts[1] ? { section: parts[1] } : {}),
+        };
+    },
+});
+```
+
+The function is called for every view (initial page load and subsequent navigations). It can return attributes synchronously or as a `Promise` for async use cases (e.g., looking up a route definition).
+
 ### Activity Context
 
 Track user activities (e.g., editing a document, viewing a dashboard) to correlate telemetry with what the user is doing:
@@ -134,6 +155,7 @@ const sdk = new ComprehendSDK({
     serviceNamespace?: string;     // Optional service namespace
     environment?: string;          // Optional deployment environment
     debug?: boolean | ((message: string) => void); // Debug logging
+    viewAttributes?: (url: string) => Record<string, AttributeType> | Promise<Record<string, AttributeType>>;
 });
 
 sdk.getSpanProcessor();     // Returns a SpanProcessor for OpenTelemetry

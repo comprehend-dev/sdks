@@ -222,6 +222,97 @@ describe('ComprehendSDK', () => {
         });
     });
 
+    describe('view attributes', () => {
+        it('should pass sync viewAttributes result to startView', () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                viewAttributes: (url) => {
+                    const path = new URL(url).pathname;
+                    const parts = path.split('/').filter(Boolean);
+                    return { section: parts[0] || 'home' };
+                },
+            });
+
+            expect(mockConnection.startView).toHaveBeenCalledWith(
+                expect.any(String),
+                expect.objectContaining({ section: expect.any(String) }),
+            );
+        });
+
+        it('should pass async viewAttributes result to startView', async () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                viewAttributes: async (url) => {
+                    return { org: 'acme' };
+                },
+            });
+
+            // Initial startView is deferred via promise
+            await Promise.resolve();
+
+            expect(mockConnection.startView).toHaveBeenCalledWith(
+                expect.any(String),
+                { org: 'acme' },
+            );
+        });
+
+        it('should call viewAttributes on navigation', () => {
+            const viewAttrsFn = jest.fn().mockReturnValue({ page: 'dashboard' });
+
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                viewAttributes: viewAttrsFn,
+            });
+
+            // Initial call
+            expect(viewAttrsFn).toHaveBeenCalledTimes(1);
+
+            // Simulate navigation
+            history.pushState({}, '', '/dashboard');
+
+            expect(viewAttrsFn).toHaveBeenCalledTimes(2);
+            // Second startView should have the attributes
+            expect(mockConnection.startView).toHaveBeenLastCalledWith(
+                expect.any(String),
+                { page: 'dashboard' },
+            );
+        });
+
+        it('should start view without attributes when viewAttributes not provided', () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            // startView called with just the URL (no attributes arg)
+            expect(mockConnection.startView).toHaveBeenCalledWith(expect.any(String));
+        });
+
+        it('should still start view if async viewAttributes rejects', async () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                viewAttributes: async () => {
+                    throw new Error('failed');
+                },
+            });
+
+            // Let the rejection handler run
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(mockConnection.startView).toHaveBeenCalledWith(expect.any(String));
+        });
+    });
+
     describe('custom metrics distribution', () => {
         it('should distribute custom metrics to span processor', () => {
             const sdk = new ComprehendSDK({
