@@ -5,15 +5,15 @@ import { WebSocketConnection } from './WebSocketConnection';
 jest.mock('./WebSocketConnection');
 const MockedWebSocketConnection = WebSocketConnection as jest.MockedClass<typeof WebSocketConnection>;
 
-const SESSION_STORAGE_KEY = 'comprehend-activity';
+const SESSION_STORAGE_KEY = 'comprehend-user-flow';
 
 describe('ComprehendSDK', () => {
     let mockConnection: {
         setApplicationContext: jest.Mock;
         startView: jest.Mock;
         endView: jest.Mock;
-        startActivity: jest.Mock;
-        endActivity: jest.Mock;
+        startUserFlow: jest.Mock;
+        endUserFlow: jest.Mock;
         setSession: jest.Mock;
         sendEndContext: jest.Mock;
         sendMessage: jest.Mock;
@@ -29,8 +29,8 @@ describe('ComprehendSDK', () => {
             setApplicationContext: jest.fn(),
             startView: jest.fn(),
             endView: jest.fn(),
-            startActivity: jest.fn(),
-            endActivity: jest.fn(),
+            startUserFlow: jest.fn(),
+            endUserFlow: jest.fn(),
             setSession: jest.fn(),
             sendEndContext: jest.fn(),
             sendMessage: jest.fn(),
@@ -101,84 +101,84 @@ describe('ComprehendSDK', () => {
         expect(sdk.getMetricsExporter()).toBe(me);
     });
 
-    describe('activity management', () => {
-        it('should start activity', () => {
+    describe('user flow management', () => {
+        it('should start user flow', () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing');
+            sdk.startUserFlow('editing');
 
-            expect(mockConnection.startActivity).toHaveBeenCalledWith(
+            expect(mockConnection.startUserFlow).toHaveBeenCalledWith(
                 'editing',
                 expect.any(String), // correlationId
                 undefined,
             );
         });
 
-        it('should end current activity before starting new one', () => {
+        it('should end current user flow before starting new one', () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing');
-            sdk.startActivity('reviewing');
+            sdk.startUserFlow('editing');
+            sdk.startUserFlow('reviewing');
 
-            expect(mockConnection.endActivity).toHaveBeenCalledTimes(1);
-            expect(mockConnection.startActivity).toHaveBeenCalledTimes(2);
+            expect(mockConnection.endUserFlow).toHaveBeenCalledTimes(1);
+            expect(mockConnection.startUserFlow).toHaveBeenCalledTimes(2);
         });
 
-        it('should end activity', () => {
+        it('should end user flow', () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing');
-            sdk.endActivity();
+            sdk.startUserFlow('editing');
+            sdk.endUserFlow();
 
-            expect(mockConnection.endActivity).toHaveBeenCalledTimes(1);
+            expect(mockConnection.endUserFlow).toHaveBeenCalledTimes(1);
         });
 
-        it('should persist session activity to sessionStorage', () => {
+        it('should persist session user flow to sessionStorage', () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing', undefined, 'session');
+            sdk.startUserFlow('editing', undefined, 'session');
 
             const stored = sessionStorage.getItem(SESSION_STORAGE_KEY);
             expect(stored).not.toBeNull();
             const parsed = JSON.parse(stored!);
-            expect(parsed.activityId).toBe('editing');
+            expect(parsed.userFlowId).toBe('editing');
             expect(parsed.correlationId).toEqual(expect.any(String));
         });
 
-        it('should clear session activity on end', () => {
+        it('should clear session user flow on end', () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing', undefined, 'session');
+            sdk.startUserFlow('editing', undefined, 'session');
             expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).not.toBeNull();
 
-            sdk.endActivity();
+            sdk.endUserFlow();
             expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
         });
 
-        it('should resume persisted activity from sessionStorage', () => {
+        it('should resume persisted user flow from sessionStorage', () => {
             sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
                 correlationId: 'persisted-corr',
-                activityId: 'persisted-task',
+                userFlowId: 'persisted-task',
             }));
 
             new ComprehendSDK({
@@ -187,7 +187,7 @@ describe('ComprehendSDK', () => {
                 serviceName: 'my-app',
             });
 
-            expect(mockConnection.startActivity).toHaveBeenCalledWith(
+            expect(mockConnection.startUserFlow).toHaveBeenCalledWith(
                 'persisted-task',
                 'persisted-corr',
             );
@@ -208,17 +208,17 @@ describe('ComprehendSDK', () => {
             expect(mockConnection.close).toHaveBeenCalled();
         });
 
-        it('should end activity on shutdown', async () => {
+        it('should end user flow on shutdown', async () => {
             const sdk = new ComprehendSDK({
                 organization: 'test-org',
                 token: 'test-token',
                 serviceName: 'my-app',
             });
 
-            sdk.startActivity('editing');
+            sdk.startUserFlow('editing');
             await sdk.shutdown();
 
-            expect(mockConnection.endActivity).toHaveBeenCalled();
+            expect(mockConnection.endUserFlow).toHaveBeenCalled();
         });
     });
 

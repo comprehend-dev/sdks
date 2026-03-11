@@ -8,7 +8,7 @@ import { ComprehendMetricsExporter } from './ComprehendMetricsExporter';
 export type LogFn = (message: string) => void;
 export type ViewAttributesFn = (url: string) => Record<string, AttributeType> | Promise<Record<string, AttributeType>>;
 
-const SESSION_STORAGE_KEY = 'comprehend-activity';
+const SESSION_STORAGE_KEY = 'comprehend-user-flow';
 
 export class ComprehendSDK {
     private readonly connection: WebSocketConnection;
@@ -25,9 +25,9 @@ export class ComprehendSDK {
     private popstateHandler: (() => void) | null = null;
     private beforeUnloadHandler: (() => void) | null = null;
 
-    // Current activity
-    private currentActivityCorrelationId: string | null = null;
-    private currentActivitySessionStored = false;
+    // Current user flow
+    private currentUserFlowCorrelationId: string | null = null;
+    private currentUserFlowSessionStored = false;
 
     constructor(options: {
         organization: string,
@@ -94,15 +94,15 @@ export class ComprehendSDK {
             this.hookHistoryApi();
         }
 
-        // Resume persisted activity
-        this.resumePersistedActivity();
+        // Resume persisted user flow
+        this.resumePersistedUserFlow();
 
         // Set up beforeunload to end contexts
         if (typeof window !== 'undefined') {
             this.beforeUnloadHandler = () => {
                 this.connection.endView();
-                if (this.currentActivityCorrelationId && !this.currentActivitySessionStored) {
-                    this.connection.endActivity();
+                if (this.currentUserFlowCorrelationId && !this.currentUserFlowSessionStored) {
+                    this.connection.endUserFlow();
                 }
             };
             window.addEventListener('beforeunload', this.beforeUnloadHandler);
@@ -171,16 +171,16 @@ export class ComprehendSDK {
         }
     }
 
-    private resumePersistedActivity(): void {
+    private resumePersistedUserFlow(): void {
         if (typeof sessionStorage === 'undefined') return;
         try {
             const stored = sessionStorage.getItem(SESSION_STORAGE_KEY);
             if (stored) {
-                const { correlationId, activityId } = JSON.parse(stored);
-                if (correlationId && activityId) {
-                    this.currentActivityCorrelationId = correlationId;
-                    this.currentActivitySessionStored = true;
-                    this.connection.startActivity(activityId, correlationId);
+                const { correlationId, userFlowId } = JSON.parse(stored);
+                if (correlationId && userFlowId) {
+                    this.currentUserFlowCorrelationId = correlationId;
+                    this.currentUserFlowSessionStored = true;
+                    this.connection.startUserFlow(userFlowId, correlationId);
                 }
             }
         } catch {
@@ -204,36 +204,36 @@ export class ComprehendSDK {
         return this.metricsExporter;
     }
 
-    startActivity(activityId: string, attributes?: Record<string, AttributeType>, lifetime?: 'session'): void {
-        // End current activity if any
-        if (this.currentActivityCorrelationId) {
-            this.connection.endActivity();
-            if (this.currentActivitySessionStored) {
+    startUserFlow(userFlowId: string, attributes?: Record<string, AttributeType>, lifetime?: 'session'): void {
+        // End current user flow if any
+        if (this.currentUserFlowCorrelationId) {
+            this.connection.endUserFlow();
+            if (this.currentUserFlowSessionStored) {
                 try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
             }
         }
 
         const correlationId = crypto.randomUUID();
-        this.currentActivityCorrelationId = correlationId;
-        this.currentActivitySessionStored = lifetime === 'session';
+        this.currentUserFlowCorrelationId = correlationId;
+        this.currentUserFlowSessionStored = lifetime === 'session';
 
         if (lifetime === 'session') {
             try {
-                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ correlationId, activityId }));
+                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ correlationId, userFlowId }));
             } catch { /* ignore */ }
         }
 
-        this.connection.startActivity(activityId, correlationId, attributes);
+        this.connection.startUserFlow(userFlowId, correlationId, attributes);
     }
 
-    endActivity(): void {
-        if (this.currentActivityCorrelationId) {
-            this.connection.endActivity();
-            if (this.currentActivitySessionStored) {
+    endUserFlow(): void {
+        if (this.currentUserFlowCorrelationId) {
+            this.connection.endUserFlow();
+            if (this.currentUserFlowSessionStored) {
                 try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
             }
-            this.currentActivityCorrelationId = null;
-            this.currentActivitySessionStored = false;
+            this.currentUserFlowCorrelationId = null;
+            this.currentUserFlowSessionStored = false;
         }
     }
 
@@ -241,14 +241,14 @@ export class ComprehendSDK {
         // End view context
         this.connection.endView();
 
-        // End activity context
-        if (this.currentActivityCorrelationId) {
-            this.connection.endActivity();
-            if (this.currentActivitySessionStored) {
+        // End user flow context
+        if (this.currentUserFlowCorrelationId) {
+            this.connection.endUserFlow();
+            if (this.currentUserFlowSessionStored) {
                 try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
             }
-            this.currentActivityCorrelationId = null;
-            this.currentActivitySessionStored = false;
+            this.currentUserFlowCorrelationId = null;
+            this.currentUserFlowSessionStored = false;
         }
 
         // Unhook history API

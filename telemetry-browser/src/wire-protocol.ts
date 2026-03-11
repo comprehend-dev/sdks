@@ -61,17 +61,17 @@ export interface StartViewContextMessage extends BaseStartContextMessage {
     };
 }
 
-export interface StartActivityContextMessage extends BaseStartContextMessage {
-    type: "activity";
+export interface StartUserFlowContextMessage extends BaseStartContextMessage {
+    type: "user-flow";
     correlationId: string;
-    activityId: string;
+    userFlowId: string;
     attributes: {
         [key: string]: AttributeType
     };
 }
 
 export type StartContextMessage = StartApplicationContext | StartSessionContextMessage |
-                                  StartViewContextMessage | StartActivityContextMessage;
+                                  StartViewContextMessage | StartUserFlowContextMessage;
 
 export interface EndContextMessage {
     event: "context-end";

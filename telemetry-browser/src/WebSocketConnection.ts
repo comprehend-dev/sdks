@@ -9,7 +9,7 @@ import {
     ObservationInputMessage,
     ObservationOutputMessage,
     StartApplicationContext,
-    StartActivityContextMessage,
+    StartUserFlowContextMessage,
     StartContextMessage,
     StartSessionContextMessage,
     StartViewContextMessage,
@@ -79,13 +79,13 @@ export class WebSocketConnection {
     } | null = null;
     private viewIngestionId: string | null = null;
 
-    // Activity context
-    private activityContext: {
+    // User flow context
+    private userFlowContext: {
         correlationId: string;
-        activityId: string;
+        userFlowId: string;
         attributes: Record<string, AttributeType>;
     } | null = null;
-    private activityIngestionId: string | null = null;
+    private userFlowIngestionId: string | null = null;
 
     // Session context
     private sessionContext: {
@@ -283,19 +283,19 @@ export class WebSocketConnection {
             this.sendRaw(msg);
         }
 
-        // Re-establish activity context
-        if (this.activityContext) {
-            this.activityIngestionId = crypto.randomUUID();
+        // Re-establish user flow context
+        if (this.userFlowContext) {
+            this.userFlowIngestionId = crypto.randomUUID();
             const seq = this.nextSeq();
-            const msg: StartActivityContextMessage = {
+            const msg: StartUserFlowContextMessage = {
                 event: 'context-start',
                 seq,
                 timestamp: hrTimeNow(),
-                ingestionId: this.activityIngestionId,
-                type: 'activity',
-                correlationId: this.activityContext.correlationId,
-                activityId: this.activityContext.activityId,
-                attributes: this.activityContext.attributes,
+                ingestionId: this.userFlowIngestionId,
+                type: 'user-flow',
+                correlationId: this.userFlowContext.correlationId,
+                userFlowId: this.userFlowContext.userFlowId,
+                attributes: this.userFlowContext.attributes,
             };
             this.contextQueue.add(msg);
             this.sendRaw(msg);
@@ -379,23 +379,23 @@ export class WebSocketConnection {
         this.viewIngestionId = null;
     }
 
-    public startActivity(activityId: string, correlationId: string, attributes: Record<string, AttributeType> = {}): void {
-        // End previous activity if any
-        if (this.activityIngestionId && this.authorized) {
-            this.sendEndContext(this.activityIngestionId);
+    public startUserFlow(userFlowId: string, correlationId: string, attributes: Record<string, AttributeType> = {}): void {
+        // End previous user flow if any
+        if (this.userFlowIngestionId && this.authorized) {
+            this.sendEndContext(this.userFlowIngestionId);
         }
-        this.activityContext = { correlationId, activityId, attributes };
+        this.userFlowContext = { correlationId, userFlowId, attributes };
         if (this.authorized) {
-            this.activityIngestionId = crypto.randomUUID();
+            this.userFlowIngestionId = crypto.randomUUID();
             const seq = this.nextSeq();
-            const msg: StartActivityContextMessage = {
+            const msg: StartUserFlowContextMessage = {
                 event: 'context-start',
                 seq,
                 timestamp: hrTimeNow(),
-                ingestionId: this.activityIngestionId,
-                type: 'activity',
+                ingestionId: this.userFlowIngestionId,
+                type: 'user-flow',
                 correlationId,
-                activityId,
+                userFlowId,
                 attributes,
             };
             this.contextQueue.add(msg);
@@ -403,12 +403,12 @@ export class WebSocketConnection {
         }
     }
 
-    public endActivity(): void {
-        if (this.activityIngestionId && this.authorized) {
-            this.sendEndContext(this.activityIngestionId);
+    public endUserFlow(): void {
+        if (this.userFlowIngestionId && this.authorized) {
+            this.sendEndContext(this.userFlowIngestionId);
         }
-        this.activityContext = null;
-        this.activityIngestionId = null;
+        this.userFlowContext = null;
+        this.userFlowIngestionId = null;
     }
 
     public sendEndContext(ingestionId: string): void {

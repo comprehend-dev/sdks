@@ -7,7 +7,7 @@ naturally with OpenTelmetry.
 
 Functionality includes automatic collection of network request telemetry data,
 collection of custom metrics (configured on comprehend.dev), view tracking,
-and activities (for tracking, for instance, signup flows or user behavior in
+and user flows (for tracking, for instance, signup flows or user behavior in
 a given area of the application; these are also configured on comprehend.dev).
 
 ## Installation
@@ -95,24 +95,24 @@ const sdk = new ComprehendSDK({
 
 The function is called for every view (initial page load and subsequent navigations). It can return attributes synchronously or as a `Promise` for async use cases (e.g., looking up a route definition).
 
-### Activity Context
+### User Flow Context
 
-Track user activities (e.g., editing a document, viewing a dashboard) to correlate telemetry with what the user is doing:
+Track user flows (e.g., checkout, onboarding, account setup) to correlate telemetry with what the user is trying to accomplish:
 
 ```typescript
-// Start an activity
-sdk.startActivity('editing-document', { documentId: 'doc-123' });
+// Start a user flow
+sdk.startUserFlow('checkout', { cartSize: 3 });
 
-// Start a session-persisted activity (survives page reloads)
-sdk.startActivity('editing-document', { documentId: 'doc-123' }, 'session');
+// Start a session-persisted user flow (survives page reloads)
+sdk.startUserFlow('onboarding', { plan: 'pro' }, 'session');
 
-// End the current activity
-sdk.endActivity();
+// End the current user flow
+sdk.endUserFlow();
 ```
 
-The activity ID and attributes are to be defined in the comprehend.dev product document. Actions taken on the UI are recorded as custom metrics, and correlated automatically with the ongoing activity.
+The user flow ID and attributes are to be defined in the comprehend.dev product document. Actions taken on the UI are recorded as custom metrics, and correlated automatically with the ongoing user flow.
 
-Session-persisted activities are stored in `sessionStorage` and automatically resumed when the SDK initializes. This is not the default, but is useful for tracking flows where the user has to leave the application for some time, for example to complete an OAuth flow in a third party system.
+Session-persisted user flows are stored in `sessionStorage` and automatically resumed when the SDK initializes. This is not the default, but is useful for tracking flows where the user has to leave the application for some time, for example to complete an OAuth flow in a third party system.
 
 ### Custom Metrics
 
@@ -141,7 +141,7 @@ The SDK automatically collects browser attributes per OpenTelemetry semantic con
 - **Trace Spans**: Full distributed tracing support with span/trace IDs
 - **Custom Observations**: Server-driven span matching for custom metrics
 - **View Navigation**: Automatic tracking of page navigations
-- **Activity Context**: User activity correlation
+- **User Flow Context**: User flow correlation
 
 ## API Reference
 
@@ -161,8 +161,8 @@ const sdk = new ComprehendSDK({
 sdk.getSpanProcessor();     // Returns a SpanProcessor for OpenTelemetry
 sdk.getMetricsExporter();   // Returns a PushMetricExporter for OpenTelemetry
 
-sdk.startActivity(activityId: string, attributes?: Record<string, AttributeType>, lifetime?: 'session');
-sdk.endActivity();
+sdk.startUserFlow(userFlowId: string, attributes?: Record<string, AttributeType>, lifetime?: 'session');
+sdk.endUserFlow();
 
 await sdk.shutdown();       // Clean shutdown: ends contexts, closes connection
 ```

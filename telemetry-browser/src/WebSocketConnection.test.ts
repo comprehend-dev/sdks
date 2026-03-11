@@ -290,8 +290,8 @@ describe('WebSocketConnection', () => {
         });
     });
 
-    describe('activity context', () => {
-        it('should start and end activity', () => {
+    describe('user flow context', () => {
+        it('should start and end user flow', () => {
             const connection = new WebSocketConnection({
                 organization: 'test-org',
                 token: 'test-token',
@@ -302,27 +302,27 @@ describe('WebSocketConnection', () => {
             const ws = (connection as any).ws as MockWebSocket;
             ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
 
-            connection.startActivity('edit-task', 'corr-123', { foo: 'bar' });
+            connection.startUserFlow('edit-task', 'corr-123', { foo: 'bar' });
 
-            const activityStart = ws.sent.find(s => {
+            const userFlowStart = ws.sent.find(s => {
                 const msg = JSON.parse(s);
-                return msg.event === 'context-start' && msg.type === 'activity';
+                return msg.event === 'context-start' && msg.type === 'user-flow';
             });
-            expect(activityStart).toBeDefined();
-            expect(JSON.parse(activityStart!)).toMatchObject({
-                type: 'activity',
-                activityId: 'edit-task',
+            expect(userFlowStart).toBeDefined();
+            expect(JSON.parse(userFlowStart!)).toMatchObject({
+                type: 'user-flow',
+                userFlowId: 'edit-task',
                 correlationId: 'corr-123',
                 attributes: { foo: 'bar' },
             });
 
-            connection.endActivity();
+            connection.endUserFlow();
 
-            const activityEnd = ws.sent.filter(s => {
+            const userFlowEnd = ws.sent.filter(s => {
                 const msg = JSON.parse(s);
                 return msg.event === 'context-end';
             });
-            expect(activityEnd.length).toBe(1);
+            expect(userFlowEnd.length).toBe(1);
         });
     });
 });
