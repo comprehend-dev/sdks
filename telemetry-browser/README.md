@@ -74,6 +74,8 @@ registerInstrumentations({
 
 The SDK automatically tracks page navigations by hooking into the History API (`pushState`, `replaceState`) and the `popstate` event. Each navigation creates a new view context with the current URL, enabling per-page telemetry analysis.
 
+View durations reflect the time the user had the page **visible** — the view context is ended when the tab becomes hidden (via the Page Visibility API) and a new one starts when it becomes visible again. This means idle time in a background tab is not counted. Telemetry from background work (e.g., in-flight requests that complete while the tab is hidden) is still captured under the application context, making it possible to distinguish activity the user was actively watching from activity that happened in the background.
+
 You can optionally provide a `viewAttributes` function to extract structured data from URLs and attach it to view contexts:
 
 ```typescript

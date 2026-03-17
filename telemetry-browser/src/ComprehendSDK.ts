@@ -24,6 +24,7 @@ export class ComprehendSDK {
     private originalReplaceState: typeof history.replaceState | null = null;
     private popstateHandler: (() => void) | null = null;
     private beforeUnloadHandler: (() => void) | null = null;
+    private visibilityChangeHandler: (() => void) | null = null;
 
     // Current user flow
     private currentUserFlowCorrelationId: string | null = null;
@@ -106,6 +107,20 @@ export class ComprehendSDK {
                 }
             };
             window.addEventListener('beforeunload', this.beforeUnloadHandler);
+        }
+
+        // End view when page becomes hidden, restart when it becomes visible again.
+        // This bounds view durations to active/visible time rather than counting idle time
+        // when the tab is in the background.
+        if (typeof document !== 'undefined') {
+            this.visibilityChangeHandler = () => {
+                if (document.visibilityState === 'hidden') {
+                    this.connection.endView();
+                } else {
+                    this.startViewWithAttributes(window.location.href);
+                }
+            };
+            document.addEventListener('visibilitychange', this.visibilityChangeHandler);
         }
     }
 
@@ -258,6 +273,12 @@ export class ComprehendSDK {
         if (this.beforeUnloadHandler && typeof window !== 'undefined') {
             window.removeEventListener('beforeunload', this.beforeUnloadHandler);
             this.beforeUnloadHandler = null;
+        }
+
+        // Remove visibility change handler
+        if (this.visibilityChangeHandler && typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
+            this.visibilityChangeHandler = null;
         }
 
         // Shutdown components

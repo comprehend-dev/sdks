@@ -313,6 +313,38 @@ describe('ComprehendSDK', () => {
         });
     });
 
+    describe('page visibility', () => {
+        it('should end view when page becomes hidden', () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            mockConnection.endView.mockClear();
+
+            Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+
+            expect(mockConnection.endView).toHaveBeenCalledTimes(1);
+        });
+
+        it('should start new view when page becomes visible again', () => {
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            mockConnection.startView.mockClear();
+
+            Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+
+            expect(mockConnection.startView).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('custom metrics distribution', () => {
         it('should distribute custom metrics to span processor', () => {
             const sdk = new ComprehendSDK({
