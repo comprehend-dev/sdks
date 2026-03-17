@@ -1,6 +1,0 @@
-# Node modules
-node_modules/
-
-# Build outputs
-lib/
-dist/
