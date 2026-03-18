@@ -38,17 +38,17 @@ func main() {
 		log.Fatal("COMPREHEND_SDK_TOKEN environment variable is required")
 	}
 
-	// Create Comprehend.dev span processor
-	processor := telemetry.NewProcessor(
+	// Create Comprehend.dev SDK
+	comprehend := telemetry.NewComprehendSDK(
 		"your-org", // Replace with your organization name
 		token,
-		telemetry.WithDebug(), // Enable debug logging
+		telemetry.WithSDKDebug(), // Enable debug logging
 	)
 
 	// Create tracer provider
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
-		sdktrace.WithSpanProcessor(processor),
+		sdktrace.WithSpanProcessor(comprehend.SpanProcessor()),
 	)
 
 	// Set as global tracer provider
@@ -108,9 +108,12 @@ func main() {
 		log.Printf("Server shutdown error: %v", err)
 	}
 
-	// Shutdown tracer provider
+	// Shutdown tracer provider and SDK
 	if err := tp.Shutdown(context.Background()); err != nil {
 		log.Printf("Error shutting down tracer provider: %v", err)
+	}
+	if err := comprehend.Shutdown(context.Background()); err != nil {
+		log.Printf("Error shutting down Comprehend SDK: %v", err)
 	}
 
 	log.Println("Goodbye!")

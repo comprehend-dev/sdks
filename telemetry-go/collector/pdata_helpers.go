@@ -1,12 +1,15 @@
 package collector
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strconv"
 	"strings"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
@@ -73,12 +76,10 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 		return nil
 	}
 
-	// Parse connection string (reuse the existing function from parent package)
 	rawConnection := getPdataStringAttribute(span.Attributes(), "db.connection_string")
 	var host, port, name, connection, user string
 
 	if rawConnection != "" {
-		// Use existing parser from parent package
 		parsed := parseDatabaseConnectionString(rawConnection)
 		host = parsed.host
 		port = parsed.port
@@ -128,7 +129,6 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 
 // extractHTTPPathFromPdata extracts the HTTP path from pdata span attributes
 func extractHTTPPathFromPdata(attrs pcommon.Map) string {
-	// Try http.target first
 	if target := getPdataStringAttributeFromMap(attrs, "http.target"); target != "" {
 		if parsed, err := url.Parse(target); err == nil {
 			return parsed.Path
@@ -136,7 +136,6 @@ func extractHTTPPathFromPdata(attrs pcommon.Map) string {
 		return target
 	}
 
-	// Try http.url
 	if urlStr := getPdataStringAttributeFromMap(attrs, "http.url"); urlStr != "" {
 		if parsed, err := url.Parse(urlStr); err == nil {
 			return parsed.Path
@@ -147,7 +146,7 @@ func extractHTTPPathFromPdata(attrs pcommon.Map) string {
 }
 
 // createHTTPServerObservationFromPdata creates an HTTP server observation from a pdata span
-func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash string) *telemetry.HttpServerObservation {
+func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash, traceID, spanID string) *telemetry.HttpServerObservation {
 	attrs := span.Attributes()
 	path := extractHTTPPathFromPdata(attrs)
 
@@ -162,13 +161,14 @@ func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash string) *t
 	obs := &telemetry.HttpServerObservation{
 		Type:      "http-server",
 		Subject:   routeHash,
+		SpanID:    spanID,
+		TraceID:   traceID,
 		Timestamp: timestamp,
 		Path:      path,
 		Status:    status,
 		Duration:  duration,
 	}
 
-	// Optional fields
 	if httpVersion := getPdataStringAttribute(attrs, "http.flavor"); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
@@ -182,7 +182,6 @@ func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash string) *t
 		obs.ResponseBytes = &respBytes
 	}
 
-	// Extract error info
 	errInfo := extractErrorInfoFromPdata(span)
 	if errInfo.Message != "" {
 		obs.ErrorMessage = &errInfo.Message
@@ -198,7 +197,7 @@ func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash string) *t
 }
 
 // createHTTPClientObservationFromPdata creates an HTTP client observation from a pdata span
-func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, method string) *telemetry.HttpClientObservation {
+func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, method, traceID, spanID string) *telemetry.HttpClientObservation {
 	attrs := span.Attributes()
 	duration := spanDurationToHrTime(span)
 	timestamp := spanStartTimeToHrTime(span)
@@ -206,13 +205,14 @@ func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, m
 	obs := &telemetry.HttpClientObservation{
 		Type:      "http-client",
 		Subject:   requestHash,
+		SpanID:    spanID,
+		TraceID:   traceID,
 		Timestamp: timestamp,
 		Path:      path,
 		Method:    method,
 		Duration:  duration,
 	}
 
-	// Optional fields
 	if status := getPdataInt64Attribute(attrs, "http.status_code"); status > 0 {
 		statusInt := int(status)
 		obs.Status = &statusInt
@@ -227,42 +227,6 @@ func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, m
 		obs.ResponseBytes = &respBytes
 	}
 
-	// Extract error info
-	errInfo := extractErrorInfoFromPdata(span)
-	if errInfo.Message != "" {
-		obs.ErrorMessage = &errInfo.Message
-	}
-	if errInfo.Type != "" {
-		obs.ErrorType = &errInfo.Type
-	}
-	if errInfo.Stack != "" {
-		obs.Stack = &errInfo.Stack
-	}
-
-	return obs
-}
-
-// createDatabaseQueryObservationFromPdata creates a database query observation from a pdata span
-func createDatabaseQueryObservationFromPdata(span ptrace.Span, queryHash string) *telemetry.DatabaseQueryObservation {
-	attrs := span.Attributes()
-	duration := spanDurationToHrTime(span)
-	timestamp := spanStartTimeToHrTime(span)
-
-	obs := &telemetry.DatabaseQueryObservation{
-		Type:      "db-query",
-		Subject:   queryHash,
-		Timestamp: timestamp,
-		Duration:  duration,
-	}
-
-	// Optional fields
-	if returnedRows := getPdataInt64Attribute(attrs, "db.response.returned_rows"); returnedRows > 0 {
-		obs.ReturnedRows = &returnedRows
-	} else if sqlRows := getPdataInt64Attribute(attrs, "db.sql.rows"); sqlRows > 0 {
-		obs.ReturnedRows = &sqlRows
-	}
-
-	// Extract error info
 	errInfo := extractErrorInfoFromPdata(span)
 	if errInfo.Message != "" {
 		obs.ErrorMessage = &errInfo.Message
@@ -281,17 +245,17 @@ func createDatabaseQueryObservationFromPdata(span ptrace.Span, queryHash string)
 func extractErrorInfoFromPdata(span ptrace.Span) telemetry.ErrorInfo {
 	var message, errorType, stack string
 
-	// Try to extract from exception event first
 	events := span.Events()
 	for i := 0; i < events.Len(); i++ {
 		event := events.At(i)
 		if event.Name() == "exception" {
 			event.Attributes().Range(func(k string, v pcommon.Value) bool {
-				if k == "exception.message" {
+				switch k {
+				case "exception.message":
 					message = v.AsString()
-				} else if k == "exception.type" {
+				case "exception.type":
 					errorType = v.AsString()
-				} else if k == "exception.stacktrace" {
+				case "exception.stacktrace":
 					stack = v.AsString()
 				}
 				return true
@@ -302,7 +266,6 @@ func extractErrorInfoFromPdata(span ptrace.Span) telemetry.ErrorInfo {
 		}
 	}
 
-	// Fallback to span attributes
 	attrs := span.Attributes()
 	isError := span.Status().Code() == ptrace.StatusCodeError
 
@@ -331,6 +294,20 @@ func extractErrorInfoFromPdata(span ptrace.Span) telemetry.ErrorInfo {
 	stack = getPdataStringAttributeFromMap(attrs, "exception.stacktrace")
 
 	return telemetry.ErrorInfo{Message: message, Type: errorType, Stack: stack}
+}
+
+// getPdataSpanIDs returns the trace ID and span ID for a pdata span as hex strings
+func getPdataSpanIDs(span ptrace.Span) (traceID, spanID string) {
+	return span.TraceID().String(), span.SpanID().String()
+}
+
+// getPdataParentSpanID returns the parent span ID as a hex string, or empty string if there is no parent
+func getPdataParentSpanID(span ptrace.Span) string {
+	parentID := span.ParentSpanID()
+	if parentID.IsEmpty() {
+		return ""
+	}
+	return parentID.String()
 }
 
 // spanDurationToHrTime converts pdata span duration to HrTime
@@ -383,14 +360,12 @@ type databaseConnectionInfo struct {
 }
 
 func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
-	// Try URL-style parsing first
 	if parsed, err := url.Parse(conn); err == nil && parsed.Scheme != "" {
 		user := parsed.User.Username()
 		host := parsed.Hostname()
 		port := parsed.Port()
 		dbName := strings.TrimPrefix(parsed.Path, "/")
 
-		// Scrub credentials
 		parsed.User = nil
 		scrubbed := parsed.String()
 
@@ -403,7 +378,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		}
 	}
 
-	// Fallback to semicolon-delimited parsing
 	parts := strings.Split(conn, ";")
 	kv := make(map[string]string)
 
@@ -441,7 +415,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		name = n
 	}
 
-	// Reconstruct scrubbed connection string
 	scrubbedParts := []string{}
 	for key, value := range kv {
 		if key != "user id" && key != "uid" && key != "password" && key != "pwd" {
@@ -457,4 +430,57 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		port:     port,
 		name:     name,
 	}
+}
+
+// getServiceSubjectFromPdataResource computes the service hash from pdata resource attributes
+func getServiceSubjectFromPdataResource(resource pcommon.Resource) string {
+	attrs := resource.Attributes()
+	name := getPdataStringAttributeFromMap(attrs, "service.name")
+	if name == "" {
+		return ""
+	}
+	namespace := getPdataStringAttributeFromMap(attrs, "service.namespace")
+	environment := getPdataStringAttributeFromMap(attrs, "deployment.environment")
+	idString := "service:" + name + ":" + namespace + ":" + environment
+	hash := sha256.Sum256([]byte(idString))
+	return hex.EncodeToString(hash[:])
+}
+
+// pdataTimestampToHrTime converts a pcommon.Timestamp (nanoseconds) to HrTime
+func pdataTimestampToHrTime(ts pcommon.Timestamp) telemetry.HrTime {
+	nanos := int64(ts)
+	return telemetry.HrTime{nanos / 1e9, nanos % 1e9}
+}
+
+// pdataNumberValue returns the numeric value of a NumberDataPoint as float64
+func pdataNumberValue(dp pmetric.NumberDataPoint) float64 {
+	switch dp.ValueType() {
+	case pmetric.NumberDataPointValueTypeInt:
+		return float64(dp.IntValue())
+	case pmetric.NumberDataPointValueTypeDouble:
+		return dp.DoubleValue()
+	}
+	return 0
+}
+
+// pdataAttrsToMap converts pcommon.Map to map[string]AttributeType with optional key filtering
+func pdataAttrsToMap(attrs pcommon.Map, filterKeys []string) map[string]telemetry.AttributeType {
+	result := make(map[string]telemetry.AttributeType)
+	attrs.Range(func(k string, v pcommon.Value) bool {
+		if filterKeys != nil {
+			found := false
+			for _, fk := range filterKeys {
+				if fk == k {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return true
+			}
+		}
+		result[k] = v.AsString()
+		return true
+	})
+	return result
 }

@@ -6,38 +6,64 @@ import (
 	"time"
 )
 
-func TestProcessorCreation(t *testing.T) {
-	processor := NewProcessor("test-org", "test-token")
+func TestComprehendSDKCreation(t *testing.T) {
+	sdk := NewComprehendSDK("test-org", "test-token")
+	if sdk == nil {
+		t.Fatal("Expected non-nil ComprehendSDK")
+	}
+
+	processor := sdk.SpanProcessor()
 	if processor == nil {
-		t.Fatal("Expected non-nil processor")
+		t.Fatal("Expected non-nil Processor")
 	}
 
 	// Give it a moment
 	time.Sleep(100 * time.Millisecond)
 
-	// Shutdown
-	ctx := context.Background()
-	err := processor.Shutdown(ctx)
+	err := sdk.Shutdown(context.Background())
 	if err != nil {
 		t.Logf("Shutdown returned error (expected if not connected): %v", err)
 	}
 }
 
-func TestProcessorWithDebugOption(t *testing.T) {
-	processor := NewProcessor("test-org", "test-token", WithDebug())
+func TestComprehendSDKWithDebugOption(t *testing.T) {
+	sdk := NewComprehendSDK("test-org", "test-token", WithSDKDebug())
+	if sdk == nil {
+		t.Fatal("Expected non-nil ComprehendSDK")
+	}
+
+	processor := sdk.SpanProcessor()
 	if processor == nil {
-		t.Fatal("Expected non-nil processor")
+		t.Fatal("Expected non-nil Processor")
 	}
 
 	// Give it a moment
 	time.Sleep(100 * time.Millisecond)
 
-	// Shutdown
-	ctx := context.Background()
-	err := processor.Shutdown(ctx)
+	err := sdk.Shutdown(context.Background())
 	if err != nil {
 		t.Logf("Shutdown returned error: %v", err)
 	}
+}
+
+func TestComprehendSDKMetricsExporter(t *testing.T) {
+	sdk := NewComprehendSDK("test-org", "test-token")
+	if sdk == nil {
+		t.Fatal("Expected non-nil ComprehendSDK")
+	}
+
+	exporter := sdk.MetricsExporter()
+	if exporter == nil {
+		t.Fatal("Expected non-nil MetricsExporter")
+	}
+
+	// Same instance returned on subsequent calls
+	exporter2 := sdk.MetricsExporter()
+	if exporter != exporter2 {
+		t.Error("Expected same MetricsExporter instance on repeated calls")
+	}
+
+	_ = sdk.Shutdown(context.Background())
 }
 
 func TestHashIDString(t *testing.T) {
@@ -113,28 +139,5 @@ func TestParseDatabaseConnectionString(t *testing.T) {
 				t.Error("Expected non-empty scrubbed connection string")
 			}
 		})
-	}
-}
-
-func TestGetTablesWithOperation(t *testing.T) {
-	tableOps := map[string][]string{
-		"users":    {"SELECT", "UPDATE"},
-		"orders":   {"SELECT", "INSERT"},
-		"products": {"SELECT"},
-	}
-
-	selects := getTablesWithOperation(tableOps, "SELECT")
-	if len(selects) != 3 {
-		t.Errorf("Expected 3 tables with SELECT, got %d", len(selects))
-	}
-
-	inserts := getTablesWithOperation(tableOps, "INSERT")
-	if len(inserts) != 1 || inserts[0] != "orders" {
-		t.Errorf("Expected only 'orders' with INSERT, got %v", inserts)
-	}
-
-	deletes := getTablesWithOperation(tableOps, "DELETE")
-	if deletes != nil {
-		t.Errorf("Expected nil for DELETE (no tables), got %v", deletes)
 	}
 }

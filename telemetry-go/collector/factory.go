@@ -22,6 +22,7 @@ func NewFactory() exporter.Factory {
 		component.MustNewType(TypeStr),
 		createDefaultConfig,
 		exporter.WithTraces(createTracesExporter, component.StabilityLevelBeta),
+		exporter.WithMetrics(createMetricsExporter, component.StabilityLevelBeta),
 	)
 }
 
@@ -50,6 +51,29 @@ func createTracesExporter(
 		set,
 		cfg,
 		exp.pushTraces,
+		exporterhelper.WithStart(exp.start),
+		exporterhelper.WithShutdown(exp.shutdown),
+	)
+}
+
+// createMetricsExporter creates a metrics exporter based on this config
+func createMetricsExporter(
+	ctx context.Context,
+	set exporter.Settings,
+	cfg component.Config,
+) (exporter.Metrics, error) {
+	oCfg := cfg.(*Config)
+
+	exp, err := newExporter(oCfg, set)
+	if err != nil {
+		return nil, err
+	}
+
+	return exporterhelper.NewMetrics(
+		ctx,
+		set,
+		cfg,
+		exp.pushMetrics,
 		exporterhelper.WithStart(exp.start),
 		exporterhelper.WithShutdown(exp.shutdown),
 	)

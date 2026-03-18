@@ -6,17 +6,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
-// SQL database systems that support SQL queries
+// SQL database systems that support SQL queries (sent to server for analysis)
 var sqlDbSystems = map[string]bool{
 	"mysql": true, "postgresql": true, "mssql": true, "oracle": true,
 	"db2": true, "sqlite": true, "hsqldb": true, "h2": true,
@@ -65,34 +65,29 @@ type observedDatabaseConnection struct {
 	user       string
 }
 
-type observedDatabaseQuery struct {
-	hash  string
-	query string
-}
-
 type interactionSet struct {
 	httpRequest   *observedHttpRequest
 	dbConnections []observedDatabaseConnection
-	dbQueries     []observedDatabaseQuery
 }
 
-// comprehendExporter implements the collector's trace exporter
+// comprehendExporter implements the collector's trace and metrics exporter
 type comprehendExporter struct {
 	config     *Config
 	logger     *slog.Logger
 	connection *telemetry.WebSocketConnection
 
-	mu                   sync.RWMutex
-	observedServices     []observedService
-	observedDatabases    []observedDatabase
-	observedHttpServices []observedHttpService
-	observedInteractions map[string]map[string]*interactionSet
-	observationsSeq      int
+	mu                    sync.RWMutex
+	observedServices      []observedService
+	observedDatabases     []observedDatabase
+	observedHttpServices  []observedHttpService
+	observedInteractions  map[string]map[string]*interactionSet
+	spanObservationSpecs  []telemetry.CustomMetricSpecification
+	customTimeSeriesSpecs []telemetry.CustomMetricSpecification
+	customCumulativeSpecs []telemetry.CustomMetricSpecification
 }
 
 // newExporter creates a new comprehend.dev exporter
 func newExporter(cfg *Config, set exporter.Settings) (*comprehendExporter, error) {
-	// Create a simple logger (zap to slog is complex, use default for now)
 	logger := slog.Default()
 
 	exp := &comprehendExporter{
@@ -102,7 +97,6 @@ func newExporter(cfg *Config, set exporter.Settings) (*comprehendExporter, error
 		observedDatabases:    []observedDatabase{},
 		observedHttpServices: []observedHttpService{},
 		observedInteractions: make(map[string]map[string]*interactionSet),
-		observationsSeq:      1,
 	}
 
 	return exp, nil
@@ -115,13 +109,18 @@ func (e *comprehendExporter) start(ctx context.Context, host component.Host) err
 		endpoint = DefaultEndpoint
 	}
 
-	// Create WebSocket connection
-	// Note: We need to create a custom connection for the collector
-	// because the default WebSocketConnection uses a different endpoint format
 	e.connection = telemetry.NewWebSocketConnection(
 		e.config.Organization,
 		string(e.config.Token),
-		e.logger,
+		telemetry.WebSocketConnectionOptions{
+			Logger: e.logger,
+			OnAuthorized: func(ack *telemetry.InitAck) {
+				e.distributeCustomMetrics(ack.CustomMetrics)
+			},
+			OnCustomMetricChange: func(specs []telemetry.CustomMetricSpecification) {
+				e.distributeCustomMetrics(specs)
+			},
+		},
 	)
 
 	return nil
@@ -137,7 +136,6 @@ func (e *comprehendExporter) shutdown(ctx context.Context) error {
 
 // pushTraces processes and exports trace data
 func (e *comprehendExporter) pushTraces(ctx context.Context, td ptrace.Traces) error {
-	// Process pdata spans directly
 	resourceSpans := td.ResourceSpans()
 	for i := 0; i < resourceSpans.Len(); i++ {
 		rs := resourceSpans.At(i)
@@ -158,6 +156,167 @@ func (e *comprehendExporter) pushTraces(ctx context.Context, td ptrace.Traces) e
 	return nil
 }
 
+// distributeCustomMetrics distributes server-provided specs to the appropriate categories
+func (e *comprehendExporter) distributeCustomMetrics(specs []telemetry.CustomMetricSpecification) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.spanObservationSpecs = nil
+	e.customTimeSeriesSpecs = nil
+	e.customCumulativeSpecs = nil
+	for _, spec := range specs {
+		switch spec.Type {
+		case "span":
+			e.spanObservationSpecs = append(e.spanObservationSpecs, spec)
+		case "timeseries":
+			e.customTimeSeriesSpecs = append(e.customTimeSeriesSpecs, spec)
+		case "cumulative":
+			e.customCumulativeSpecs = append(e.customCumulativeSpecs, spec)
+		}
+	}
+}
+
+// pushMetrics processes and exports metric data
+func (e *comprehendExporter) pushMetrics(ctx context.Context, md pmetric.Metrics) error {
+	for i := 0; i < md.ResourceMetrics().Len(); i++ {
+		rm := md.ResourceMetrics().At(i)
+
+		// Register the service and queue a context-start before any metrics for
+		// this resource. discoverServiceFromResource queues: new-entity (if new),
+		// then context-start (if new) — both through messageChan, so they are
+		// ordered before the metric messages enqueued below.
+		svc := e.discoverServiceFromResource(rm.Resource().Attributes())
+		if svc == nil {
+			continue
+		}
+		serviceSubject := svc.hash
+
+		for j := 0; j < rm.ScopeMetrics().Len(); j++ {
+			sm := rm.ScopeMetrics().At(j)
+			for k := 0; k < sm.Metrics().Len(); k++ {
+				metric := sm.Metrics().At(k)
+				name := metric.Name()
+				unit := metric.Unit()
+
+				// Skip histograms
+				if metric.Type() == pmetric.MetricTypeHistogram ||
+					metric.Type() == pmetric.MetricTypeExponentialHistogram {
+					continue
+				}
+
+				// Check well-known gauge metrics
+				if telemetry.KnownGaugeMetrics[name] && serviceSubject != "" {
+					e.sendPdataTimeSeriesData(serviceSubject, name, unit, metric, nil)
+					continue
+				}
+
+				// Check well-known cumulative metrics
+				if telemetry.KnownCumulativeMetrics[name] && serviceSubject != "" {
+					e.sendPdataCumulativeData(serviceSubject, name, unit, metric, nil)
+					continue
+				}
+
+				// Check custom timeseries specs
+				e.mu.RLock()
+				tsSpecs := e.customTimeSeriesSpecs
+				cumSpecs := e.customCumulativeSpecs
+				e.mu.RUnlock()
+
+				for _, spec := range tsSpecs {
+					if spec.ID == name {
+						e.sendPdataTimeSeriesData(spec.Subject, name, unit, metric, spec.Attributes)
+						break
+					}
+				}
+				for _, spec := range cumSpecs {
+					if spec.ID == name {
+						e.sendPdataCumulativeData(spec.Subject, name, unit, metric, spec.Attributes)
+						break
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (e *comprehendExporter) sendPdataTimeSeriesData(subject, name, unit string, metric pmetric.Metric, filterAttrs []string) {
+	var points []telemetry.TimeSeriesDataPoint
+	switch metric.Type() {
+	case pmetric.MetricTypeGauge:
+		dps := metric.Gauge().DataPoints()
+		for i := 0; i < dps.Len(); i++ {
+			dp := dps.At(i)
+			points = append(points, telemetry.TimeSeriesDataPoint{
+				Subject:    subject,
+				Type:       name,
+				Timestamp:  pdataTimestampToHrTime(dp.Timestamp()),
+				Value:      pdataNumberValue(dp),
+				Unit:       unit,
+				Attributes: pdataAttrsToMap(dp.Attributes(), filterAttrs),
+			})
+		}
+	case pmetric.MetricTypeSum:
+		dps := metric.Sum().DataPoints()
+		for i := 0; i < dps.Len(); i++ {
+			dp := dps.At(i)
+			points = append(points, telemetry.TimeSeriesDataPoint{
+				Subject:    subject,
+				Type:       name,
+				Timestamp:  pdataTimestampToHrTime(dp.Timestamp()),
+				Value:      pdataNumberValue(dp),
+				Unit:       unit,
+				Attributes: pdataAttrsToMap(dp.Attributes(), filterAttrs),
+			})
+		}
+	}
+	if len(points) > 0 {
+		e.connection.SendMessage(&telemetry.TimeSeriesMetricsMessage{
+			Event: "timeseries",
+			Seq:   e.connection.NextSeq(),
+			Data:  points,
+		})
+	}
+}
+
+func (e *comprehendExporter) sendPdataCumulativeData(subject, name, unit string, metric pmetric.Metric, filterAttrs []string) {
+	var points []telemetry.CumulativeDataPoint
+	switch metric.Type() {
+	case pmetric.MetricTypeSum:
+		dps := metric.Sum().DataPoints()
+		for i := 0; i < dps.Len(); i++ {
+			dp := dps.At(i)
+			points = append(points, telemetry.CumulativeDataPoint{
+				Subject:    subject,
+				Type:       name,
+				Timestamp:  pdataTimestampToHrTime(dp.Timestamp()),
+				Value:      pdataNumberValue(dp),
+				Unit:       unit,
+				Attributes: pdataAttrsToMap(dp.Attributes(), filterAttrs),
+			})
+		}
+	case pmetric.MetricTypeGauge:
+		dps := metric.Gauge().DataPoints()
+		for i := 0; i < dps.Len(); i++ {
+			dp := dps.At(i)
+			points = append(points, telemetry.CumulativeDataPoint{
+				Subject:    subject,
+				Type:       name,
+				Timestamp:  pdataTimestampToHrTime(dp.Timestamp()),
+				Value:      pdataNumberValue(dp),
+				Unit:       unit,
+				Attributes: pdataAttrsToMap(dp.Attributes(), filterAttrs),
+			})
+		}
+	}
+	if len(points) > 0 {
+		e.connection.SendMessage(&telemetry.CumulativeMetricsMessage{
+			Event: "cumulative",
+			Seq:   e.connection.NextSeq(),
+			Data:  points,
+		})
+	}
+}
+
 // processSpan processes a single pdata span
 func (e *comprehendExporter) processSpan(span ptrace.Span, resourceAttrs pcommon.Map) {
 	currentService := e.discoverService(span, resourceAttrs)
@@ -165,36 +324,42 @@ func (e *comprehendExporter) processSpan(span ptrace.Span, resourceAttrs pcommon
 		return
 	}
 
-	// Process based on span kind
 	if span.Kind() == ptrace.SpanKindServer {
-		// Server span - check if it's an HTTP route
 		httpRoute := getPdataStringAttribute(span.Attributes(), "http.route")
 		httpMethod := getPdataStringAttribute(span.Attributes(), "http.method")
 		if httpRoute != "" && httpMethod != "" {
 			e.processHTTPRoute(currentService, httpRoute, httpMethod, span)
 		}
 	} else if span.Kind() == ptrace.SpanKindClient {
-		// Client span - check if it's an HTTP request
 		httpURL := getPdataStringAttribute(span.Attributes(), "http.url")
 		if httpURL != "" {
 			e.processHttpRequest(currentService, httpURL, span)
 		}
 	}
 
-	// Check for database operations
 	dbSystem := getPdataStringAttribute(span.Attributes(), "db.system")
 	if dbSystem != "" {
 		e.processDatabaseOperation(currentService, span)
 	}
+
+	// Report trace span for every span
+	e.reportTraceSpan(span)
+
+	// Check custom span observation matching
+	e.checkCustomSpanMatching(span)
 }
 
-// discoverService extracts and tracks service information from pdata
-func (e *comprehendExporter) discoverService(span ptrace.Span, resourceAttrs pcommon.Map) *observedService {
+// discoverServiceFromResource registers a service if not already known and
+// queues a context-start for it. Called by both the trace and metrics paths so
+// that every resource batch is preceded by its context-start on the wire.
+// Returns nil if the resource has no service.name.
+func (e *comprehendExporter) discoverServiceFromResource(resourceAttrs pcommon.Map) *observedService {
 	serviceInfo := extractServiceInfoFromPdata(resourceAttrs)
 	if serviceInfo == nil {
 		return nil
 	}
 
+	// Fast path: service already registered.
 	e.mu.RLock()
 	for i := range e.observedServices {
 		svc := &e.observedServices[i]
@@ -205,13 +370,12 @@ func (e *comprehendExporter) discoverService(span ptrace.Span, resourceAttrs pco
 	}
 	e.mu.RUnlock()
 
+	// Slow path: register a new service (double-checked under write lock).
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	// Double-check after acquiring write lock
 	for i := range e.observedServices {
 		svc := &e.observedServices[i]
 		if svc.hash == serviceInfo.Hash {
+			e.mu.Unlock()
 			return svc
 		}
 	}
@@ -224,6 +388,7 @@ func (e *comprehendExporter) discoverService(span ptrace.Span, resourceAttrs pco
 		httpRoutes:  []observedHTTPRoute{},
 	}
 	e.observedServices = append(e.observedServices, newService)
+	e.mu.Unlock()
 
 	msg := &telemetry.NewObservedServiceMessage{
 		Event: "new-entity",
@@ -237,9 +402,21 @@ func (e *comprehendExporter) discoverService(span ptrace.Span, resourceAttrs pco
 	if serviceInfo.Environment != "" {
 		msg.Environment = &serviceInfo.Environment
 	}
+	// Queue: new-entity first, then context-start.
+	// Both go through messageChan so messageSender sends them in this order,
+	// before any observations or metrics enqueued by the caller.
 	e.ingestMessage(msg)
+	resources := flattenPdataAttributes(resourceAttrs)
+	e.connection.SetProcessContext(serviceInfo.Hash, resources)
 
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return &e.observedServices[len(e.observedServices)-1]
+}
+
+// discoverService registers the service from a span's resource and returns it.
+func (e *comprehendExporter) discoverService(span ptrace.Span, resourceAttrs pcommon.Map) *observedService {
+	return e.discoverServiceFromResource(resourceAttrs)
 }
 
 // processHTTPRoute processes HTTP server spans
@@ -257,11 +434,7 @@ func (e *comprehendExporter) processHTTPRoute(service *observedService, route, m
 	if observedRoute == nil {
 		idString := fmt.Sprintf("http-route:%s:%s:%s", service.hash, method, route)
 		hash := hashIDString(idString)
-		newRoute := observedHTTPRoute{
-			method: method,
-			route:  route,
-			hash:   hash,
-		}
+		newRoute := observedHTTPRoute{method: method, route: route, hash: hash}
 		service.httpRoutes = append(service.httpRoutes, newRoute)
 		observedRoute = &service.httpRoutes[len(service.httpRoutes)-1]
 
@@ -281,11 +454,11 @@ func (e *comprehendExporter) processHTTPRoute(service *observedService, route, m
 	routeHash := observedRoute.hash
 	e.mu.Unlock()
 
-	obs := createHTTPServerObservationFromPdata(span, routeHash)
-
+	traceID, spanID := getPdataSpanIDs(span)
+	obs := createHTTPServerObservationFromPdata(span, routeHash, traceID, spanID)
 	e.ingestMessage(&telemetry.ObservationMessage{
 		Event:        "observations",
-		Seq:          e.nextObservationSeq(),
+		Seq:          e.connection.NextSeq(),
 		Observations: []interface{}{obs},
 	})
 }
@@ -359,11 +532,11 @@ func (e *comprehendExporter) processHttpRequest(currentService *observedService,
 		return
 	}
 
-	obs := createHTTPClientObservationFromPdata(span, reqHash, path, method)
-
+	traceID, spanID := getPdataSpanIDs(span)
+	obs := createHTTPClientObservationFromPdata(span, reqHash, path, method, traceID, spanID)
 	e.ingestMessage(&telemetry.ObservationMessage{
 		Event:        "observations",
-		Seq:          e.nextObservationSeq(),
+		Seq:          e.connection.NextSeq(),
 		Observations: []interface{}{obs},
 	})
 }
@@ -454,76 +627,118 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 		e.mu.Lock()
 	}
 
+	dbHash := observedDB.hash
 	e.mu.Unlock()
 
-	if sqlDbSystems[dbInfo.System] {
-		if dbInfo.Statement != "" {
-			e.processSQLQuery(currentService, observedDB, dbInfo.Statement, span)
+	// For SQL databases, send raw query to server for analysis
+	if sqlDbSystems[dbInfo.System] && dbInfo.Statement != "" {
+		attrs := span.Attributes()
+		duration := spanDurationToHrTime(span)
+		timestamp := spanStartTimeToHrTime(span)
+		traceID, spanID := getPdataSpanIDs(span)
+
+		var returnedRows *int64
+		if rr := getPdataInt64Attribute(attrs, "db.response.returned_rows"); rr > 0 {
+			returnedRows = &rr
+		} else if rr := getPdataInt64Attribute(attrs, "db.sql.rows"); rr > 0 {
+			returnedRows = &rr
 		}
+
+		errInfo := extractErrorInfoFromPdata(span)
+		dbQueryMsg := &telemetry.DatabaseQueryMessage{
+			Event:        "db-query",
+			Seq:          e.connection.NextSeq(),
+			Query:        dbInfo.Statement,
+			From:         currentService.hash,
+			To:           dbHash,
+			Timestamp:    timestamp,
+			Duration:     duration,
+			ReturnedRows: returnedRows,
+		}
+		if traceID != "" {
+			dbQueryMsg.TraceID = &traceID
+		}
+		if spanID != "" {
+			dbQueryMsg.SpanID = &spanID
+		}
+		if errInfo.Message != "" {
+			dbQueryMsg.ErrorMessage = &errInfo.Message
+		}
+		if errInfo.Type != "" {
+			dbQueryMsg.ErrorType = &errInfo.Type
+		}
+		if errInfo.Stack != "" {
+			dbQueryMsg.Stack = &errInfo.Stack
+		}
+		e.ingestMessage(dbQueryMsg)
 	}
 }
 
-// processSQLQuery processes SQL query spans
-func (e *comprehendExporter) processSQLQuery(service *observedService, db *observedDatabase, statement string, span ptrace.Span) {
-	queryInfo := telemetry.AnalyzeSQL(statement)
+// reportTraceSpan sends trace span identity and parent relationship
+func (e *comprehendExporter) reportTraceSpan(span ptrace.Span) {
+	traceID, spanID := getPdataSpanIDs(span)
+	parentSpanID := getPdataParentSpanID(span)
+	traceSpanMsg := &telemetry.TraceSpansMessage{
+		Event: "tracespans",
+		Seq:   e.connection.NextSeq(),
+		Data: []telemetry.TraceSpan{{
+			Trace:     traceID,
+			Span:      spanID,
+			Parent:    parentSpanID,
+			Name:      span.Name(),
+			Timestamp: spanStartTimeToHrTime(span),
+		}},
+	}
+	e.ingestMessage(traceSpanMsg)
+}
 
-	e.mu.Lock()
-	interactions := e.getInteractions(service.hash, db.hash)
+// checkCustomSpanMatching checks if the span matches any custom span observation rules
+func (e *comprehendExporter) checkCustomSpanMatching(span ptrace.Span) {
+	e.mu.RLock()
+	specs := e.spanObservationSpecs
+	e.mu.RUnlock()
 
-	var queryInteraction *observedDatabaseQuery
-	for i := range interactions.dbQueries {
-		if interactions.dbQueries[i].query == queryInfo.NormalizedQuery {
-			queryInteraction = &interactions.dbQueries[i]
-			break
+	for _, spec := range specs {
+		if spec.Rule == nil {
+			continue
+		}
+		if matchPdataSpanRule(span, *spec.Rule) {
+			traceID, spanID := getPdataSpanIDs(span)
+			errInfo := extractErrorInfoFromPdata(span)
+
+			collectedAttrs := make(map[string]telemetry.AttributeType)
+			span.Attributes().Range(func(k string, v pcommon.Value) bool {
+				collectedAttrs[k] = v.AsString()
+				return true
+			})
+
+			obs := &telemetry.CustomObservation{
+				Type:       "custom",
+				Subject:    spec.Subject,
+				ID:         spec.Subject,
+				SpanID:     spanID,
+				TraceID:    traceID,
+				Timestamp:  spanStartTimeToHrTime(span),
+				Duration:   spanDurationToHrTime(span),
+				Attributes: collectedAttrs,
+			}
+			if errInfo.Message != "" {
+				obs.ErrorMessage = &errInfo.Message
+			}
+			if errInfo.Type != "" {
+				obs.ErrorType = &errInfo.Type
+			}
+			if errInfo.Stack != "" {
+				obs.Stack = &errInfo.Stack
+			}
+
+			e.ingestMessage(&telemetry.ObservationMessage{
+				Event:        "observations",
+				Seq:          e.connection.NextSeq(),
+				Observations: []interface{}{obs},
+			})
 		}
 	}
-
-	if queryInteraction == nil {
-		queryHash := hashIDString(fmt.Sprintf("db-query:%s:%s:%s", service.hash, db.hash, queryInfo.NormalizedQuery))
-		newQuery := observedDatabaseQuery{
-			hash:  queryHash,
-			query: queryInfo.NormalizedQuery,
-		}
-		interactions.dbQueries = append(interactions.dbQueries, newQuery)
-		queryInteraction = &interactions.dbQueries[len(interactions.dbQueries)-1]
-
-		msg := &telemetry.NewObservedDatabaseQueryMessage{
-			Event: "new-interaction",
-			Type:  "db-query",
-			Hash:  queryHash,
-			From:  service.hash,
-			To:    db.hash,
-			Query: queryInfo.PresentableQuery,
-		}
-
-		if selects := getTablesWithOperation(queryInfo.TableOperations, "SELECT"); len(selects) > 0 {
-			msg.Selects = &selects
-		}
-		if inserts := getTablesWithOperation(queryInfo.TableOperations, "INSERT"); len(inserts) > 0 {
-			msg.Inserts = &inserts
-		}
-		if updates := getTablesWithOperation(queryInfo.TableOperations, "UPDATE"); len(updates) > 0 {
-			msg.Updates = &updates
-		}
-		if deletes := getTablesWithOperation(queryInfo.TableOperations, "DELETE"); len(deletes) > 0 {
-			msg.Deletes = &deletes
-		}
-
-		e.mu.Unlock()
-		e.ingestMessage(msg)
-		e.mu.Lock()
-	}
-
-	queryHash := queryInteraction.hash
-	e.mu.Unlock()
-
-	obs := createDatabaseQueryObservationFromPdata(span, queryHash)
-
-	e.ingestMessage(&telemetry.ObservationMessage{
-		Event:        "observations",
-		Seq:          e.nextObservationSeq(),
-		Observations: []interface{}{obs},
-	})
 }
 
 // getInteractions retrieves or creates an interaction set
@@ -535,7 +750,6 @@ func (e *comprehendExporter) getInteractions(from, to string) *interactionSet {
 		e.observedInteractions[from][to] = &interactionSet{
 			httpRequest:   nil,
 			dbConnections: []observedDatabaseConnection{},
-			dbQueries:     []observedDatabaseQuery{},
 		}
 	}
 	return e.observedInteractions[from][to]
@@ -546,15 +760,6 @@ func (e *comprehendExporter) ingestMessage(msg interface{}) {
 	e.connection.SendMessage(msg)
 }
 
-// nextObservationSeq returns the next observation sequence number
-func (e *comprehendExporter) nextObservationSeq() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	seq := e.observationsSeq
-	e.observationsSeq++
-	return seq
-}
-
 // Helper functions
 
 func hashIDString(idString string) string {
@@ -562,19 +767,53 @@ func hashIDString(idString string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func getTablesWithOperation(tableOps map[string][]string, operation string) []string {
-	result := []string{}
-	opUpper := strings.ToUpper(operation)
-	for table, ops := range tableOps {
-		for _, op := range ops {
-			if strings.ToUpper(op) == opUpper {
-				result = append(result, table)
-				break
+
+// flattenPdataAttributes converts pdata resource attributes to a flat string map
+func flattenPdataAttributes(attrs pcommon.Map) map[string]telemetry.AttributeType {
+	result := make(map[string]telemetry.AttributeType)
+	attrs.Range(func(k string, v pcommon.Value) bool {
+		result[k] = v.AsString()
+		return true
+	})
+	return result
+}
+
+// matchPdataSpanRule evaluates a SpanMatcherRule against a pdata span
+func matchPdataSpanRule(span ptrace.Span, rule telemetry.SpanMatcherRule) bool {
+	switch rule.Kind {
+	case "type":
+		kindMap := map[string]ptrace.SpanKind{
+			"client":   ptrace.SpanKindClient,
+			"server":   ptrace.SpanKindServer,
+			"internal": ptrace.SpanKindInternal,
+		}
+		return span.Kind() == kindMap[rule.Value]
+	case "attribute-present":
+		_, ok := span.Attributes().Get(rule.Key)
+		return ok
+	case "attribute-absent":
+		_, ok := span.Attributes().Get(rule.Key)
+		return !ok
+	case "attribute-equals":
+		v, ok := span.Attributes().Get(rule.Key)
+		return ok && v.AsString() == rule.Value
+	case "attribute-not-equals":
+		v, ok := span.Attributes().Get(rule.Key)
+		return !ok || v.AsString() != rule.Value
+	case "all":
+		for _, r := range rule.Rules {
+			if !matchPdataSpanRule(span, r) {
+				return false
 			}
 		}
+		return true
+	case "any":
+		for _, r := range rule.Rules {
+			if matchPdataSpanRule(span, r) {
+				return true
+			}
+		}
+		return false
 	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
+	return false
 }

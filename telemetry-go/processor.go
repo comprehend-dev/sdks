@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// SQL database systems that support SQL queries
+// SQL database systems that support SQL queries (sent to server for analysis)
 var sqlDbSystems = map[string]bool{
 	"mysql": true, "postgresql": true, "mssql": true, "oracle": true,
 	"db2": true, "sqlite": true, "hsqldb": true, "h2": true,
@@ -65,75 +64,49 @@ type observedDatabaseConnection struct {
 	user       string
 }
 
-type observedDatabaseQuery struct {
-	hash  string
-	query string
-}
-
 type interactionSet struct {
 	httpRequest   *observedHttpRequest
 	dbConnections []observedDatabaseConnection
-	dbQueries     []observedDatabaseQuery
-}
-
-// ProcessorOption is a functional option for configuring the Processor
-type ProcessorOption func(*Processor)
-
-// WithLogger sets a custom logger for the processor
-func WithLogger(logger *slog.Logger) ProcessorOption {
-	return func(p *Processor) {
-		p.logger = logger
-	}
-}
-
-// WithDebug enables debug logging (equivalent to passing a logger with Debug level)
-func WithDebug() ProcessorOption {
-	return func(p *Processor) {
-		// Create a simple debug logger if none is set
-		if p.logger == nil {
-			p.logger = slog.Default()
-		}
-	}
 }
 
 // Processor implements the OpenTelemetry SpanProcessor interface
 type Processor struct {
 	connection *WebSocketConnection
-	logger     *slog.Logger
 
-	mu                    sync.RWMutex
-	observedServices      []observedService
-	observedDatabases     []observedDatabase
-	observedHttpServices  []observedHttpService
-	observedInteractions  map[string]map[string]*interactionSet
-	observationsSeq       int
+	mu                   sync.RWMutex
+	observedServices     []observedService
+	observedDatabases    []observedDatabase
+	observedHttpServices []observedHttpService
+	observedInteractions map[string]map[string]*interactionSet
+	spanObservationSpecs []CustomMetricSpecification
 }
 
-// NewProcessor creates a new comprehend.dev span processor
-func NewProcessor(organization, token string, opts ...ProcessorOption) *Processor {
-	p := &Processor{
+// newProcessor creates a new Processor using the given WebSocket connection.
+// Use ComprehendSDK.SpanProcessor() to obtain a Processor instance.
+func newProcessor(connection *WebSocketConnection) *Processor {
+	return &Processor{
+		connection:           connection,
 		observedServices:     []observedService{},
 		observedDatabases:    []observedDatabase{},
 		observedHttpServices: []observedHttpService{},
 		observedInteractions: make(map[string]map[string]*interactionSet),
-		observationsSeq:      1,
 	}
+}
 
-	// Apply options
-	for _, opt := range opts {
-		opt(p)
+// UpdateCustomMetrics updates the custom span observation rules received from the server.
+func (p *Processor) UpdateCustomMetrics(specs []CustomMetricSpecification) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.spanObservationSpecs = nil
+	for _, s := range specs {
+		if s.Type == "span" {
+			p.spanObservationSpecs = append(p.spanObservationSpecs, s)
+		}
 	}
-
-	// Create WebSocket connection
-	p.connection = NewWebSocketConnection(organization, token, p.logger)
-
-	return p
 }
 
 // OnStart is called when a span starts (no-op for this processor)
-func (p *Processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
-	// No-op
-}
+func (p *Processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {}
 
 // OnEnd is called when a span ends - this is where we process the span
 func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
@@ -144,27 +117,29 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 
 	attrs := s.Attributes()
 
-	// Process based on span kind
 	if s.SpanKind() == trace.SpanKindServer {
-		// Server span - check if it's an HTTP route
 		httpRoute := getStringAttribute(attrs, "http.route")
 		httpMethod := getStringAttribute(attrs, "http.method")
 		if httpRoute != "" && httpMethod != "" {
 			p.processHTTPRoute(currentService, httpRoute, httpMethod, s)
 		}
 	} else if s.SpanKind() == trace.SpanKindClient {
-		// Client span - check if it's an HTTP request
 		httpURL := getStringAttribute(attrs, "http.url")
 		if httpURL != "" {
 			p.processHttpRequest(currentService, httpURL, s)
 		}
 	}
 
-	// Check for database operations
 	dbSystem := getStringAttribute(attrs, "db.system")
 	if dbSystem != "" {
 		p.processDatabaseOperation(currentService, s)
 	}
+
+	// Report trace span for every span
+	p.reportTraceSpan(s)
+
+	// Check custom span observation matching
+	p.checkCustomSpanMatching(s)
 }
 
 // Shutdown gracefully shuts down the processor
@@ -181,14 +156,12 @@ func (p *Processor) ForceFlush(ctx context.Context) error {
 }
 
 func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
-	// Extract service info using span analyzer
 	serviceInfo := ExtractServiceInfo(s)
 	if serviceInfo == nil {
 		return nil
 	}
 
 	p.mu.RLock()
-	// Look for existing service
 	for i := range p.observedServices {
 		svc := &p.observedServices[i]
 		if svc.hash == serviceInfo.Hash {
@@ -198,7 +171,6 @@ func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
 	}
 	p.mu.RUnlock()
 
-	// New service - create it
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -219,7 +191,6 @@ func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
 	}
 	p.observedServices = append(p.observedServices, newService)
 
-	// Send message
 	msg := &NewObservedServiceMessage{
 		Event: "new-entity",
 		Type:  "service",
@@ -234,13 +205,18 @@ func (p *Processor) discoverService(s sdktrace.ReadOnlySpan) *observedService {
 	}
 	p.ingestMessage(msg)
 
+	// Send process context for this service. SetProcessContext queues the
+	// context-start through messageChan so it arrives before any observations
+	// enqueued immediately after this function returns.
+	resources := flattenResourceAttributes(s.Resource().Attributes())
+	p.connection.SetProcessContext(serviceInfo.Hash, resources)
+
 	return &p.observedServices[len(p.observedServices)-1]
 }
 
 func (p *Processor) processHTTPRoute(service *observedService, route, method string, s sdktrace.ReadOnlySpan) {
 	p.mu.Lock()
 
-	// Find or create HTTP route
 	var observedRoute *observedHTTPRoute
 	for i := range service.httpRoutes {
 		if service.httpRoutes[i].route == route && service.httpRoutes[i].method == method {
@@ -252,15 +228,10 @@ func (p *Processor) processHTTPRoute(service *observedService, route, method str
 	if observedRoute == nil {
 		idString := fmt.Sprintf("http-route:%s:%s:%s", service.hash, method, route)
 		hash := hashIDString(idString)
-		newRoute := observedHTTPRoute{
-			method: method,
-			route:  route,
-			hash:   hash,
-		}
+		newRoute := observedHTTPRoute{method: method, route: route, hash: hash}
 		service.httpRoutes = append(service.httpRoutes, newRoute)
 		observedRoute = &service.httpRoutes[len(service.httpRoutes)-1]
 
-		// Send entity message
 		msg := &NewObservedHttpRouteMessage{
 			Event:  "new-entity",
 			Type:   "http-route",
@@ -277,18 +248,16 @@ func (p *Processor) processHTTPRoute(service *observedService, route, method str
 	routeHash := observedRoute.hash
 	p.mu.Unlock()
 
-	// Create observation using span analyzer
-	obs := CreateHTTPServerObservation(s, routeHash)
-
+	traceID, spanID := GetSpanIDs(s)
+	obs := CreateHTTPServerObservation(s, routeHash, traceID, spanID)
 	p.ingestMessage(&ObservationMessage{
 		Event:        "observations",
-		Seq:          p.nextObservationSeq(),
+		Seq:          p.connection.NextSeq(),
 		Observations: []interface{}{obs},
 	})
 }
 
 func (p *Processor) processHttpRequest(currentService *observedService, urlStr string, s sdktrace.ReadOnlySpan) {
-	// Extract HTTP client info using span analyzer
 	clientInfo := ExtractHTTPClientInfo(s)
 	if clientInfo == nil {
 		return
@@ -296,7 +265,6 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 
 	p.mu.Lock()
 
-	// Find or create HTTP service
 	var httpSvc *observedHttpService
 	for i := range p.observedHttpServices {
 		svc := &p.observedHttpServices[i]
@@ -329,7 +297,6 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 		p.mu.Lock()
 	}
 
-	// Get or create interaction
 	interactions := p.getInteractions(currentService.hash, httpSvc.hash)
 	if interactions.httpRequest == nil {
 		idString := fmt.Sprintf("http-request:%s:%s", currentService.hash, httpSvc.hash)
@@ -351,7 +318,6 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 	reqHash := interactions.httpRequest.hash
 	p.mu.Unlock()
 
-	// Extract path and method
 	attrs := s.Attributes()
 	parsed, _ := url.Parse(urlStr)
 	path := parsed.Path
@@ -363,18 +329,16 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 		return
 	}
 
-	// Create observation using span analyzer
-	obs := CreateHTTPClientObservation(s, reqHash, path, method)
-
+	traceID, spanID := GetSpanIDs(s)
+	obs := CreateHTTPClientObservation(s, reqHash, path, method, traceID, spanID)
 	p.ingestMessage(&ObservationMessage{
 		Event:        "observations",
-		Seq:          p.nextObservationSeq(),
+		Seq:          p.connection.NextSeq(),
 		Observations: []interface{}{obs},
 	})
 }
 
 func (p *Processor) processDatabaseOperation(currentService *observedService, s sdktrace.ReadOnlySpan) {
-	// Extract database info using span analyzer
 	dbInfo := ExtractDatabaseInfo(s)
 	if dbInfo == nil {
 		return
@@ -422,7 +386,6 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 		p.mu.Lock()
 	}
 
-	// Find or create connection interaction
 	interactions := p.getInteractions(currentService.hash, observedDB.hash)
 	var connectionInteraction *observedDatabaseConnection
 	for i := range interactions.dbConnections {
@@ -460,78 +423,116 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 		p.mu.Lock()
 	}
 
+	dbHash := observedDB.hash
 	p.mu.Unlock()
 
-	// Process SQL query if applicable
-	if sqlDbSystems[dbInfo.System] {
-		if dbInfo.Statement != "" {
-			p.processSQLQuery(currentService, observedDB, dbInfo.Statement, s)
+	// For SQL databases, send raw query to server for analysis
+	if sqlDbSystems[dbInfo.System] && dbInfo.Statement != "" {
+		attrs := s.Attributes()
+		duration := spanDurationToHrTime(s)
+		timestamp := spanStartTimeToHrTime(s)
+		traceID, spanID := GetSpanIDs(s)
+
+		var returnedRows *int64
+		if rr := getInt64Attribute(attrs, "db.response.returned_rows"); rr > 0 {
+			returnedRows = &rr
+		} else if rr := getInt64Attribute(attrs, "db.sql.rows"); rr > 0 {
+			returnedRows = &rr
 		}
+
+		errInfo := ExtractErrorInfo(s)
+		dbQueryMsg := &DatabaseQueryMessage{
+			Event:        "db-query",
+			Seq:          p.connection.NextSeq(),
+			Query:        dbInfo.Statement,
+			From:         currentService.hash,
+			To:           dbHash,
+			Timestamp:    timestamp,
+			Duration:     duration,
+			ReturnedRows: returnedRows,
+		}
+		if traceID != "" {
+			dbQueryMsg.TraceID = &traceID
+		}
+		if spanID != "" {
+			dbQueryMsg.SpanID = &spanID
+		}
+		if errInfo.Message != "" {
+			dbQueryMsg.ErrorMessage = &errInfo.Message
+		}
+		if errInfo.Type != "" {
+			dbQueryMsg.ErrorType = &errInfo.Type
+		}
+		if errInfo.Stack != "" {
+			dbQueryMsg.Stack = &errInfo.Stack
+		}
+		p.ingestMessage(dbQueryMsg)
 	}
 }
 
-func (p *Processor) processSQLQuery(service *observedService, db *observedDatabase, statement string, s sdktrace.ReadOnlySpan) {
-	queryInfo := AnalyzeSQL(statement)
+func (p *Processor) reportTraceSpan(s sdktrace.ReadOnlySpan) {
+	traceID, spanID := GetSpanIDs(s)
+	parentSpanID := GetParentSpanID(s)
+	traceSpanMsg := &TraceSpansMessage{
+		Event: "tracespans",
+		Seq:   p.connection.NextSeq(),
+		Data: []TraceSpan{{
+			Trace:     traceID,
+			Span:      spanID,
+			Parent:    parentSpanID,
+			Name:      s.Name(),
+			Timestamp: spanStartTimeToHrTime(s),
+		}},
+	}
+	p.ingestMessage(traceSpanMsg)
+}
 
-	p.mu.Lock()
-	interactions := p.getInteractions(service.hash, db.hash)
+func (p *Processor) checkCustomSpanMatching(s sdktrace.ReadOnlySpan) {
+	p.mu.RLock()
+	specs := p.spanObservationSpecs
+	p.mu.RUnlock()
 
-	var queryInteraction *observedDatabaseQuery
-	for i := range interactions.dbQueries {
-		if interactions.dbQueries[i].query == queryInfo.NormalizedQuery {
-			queryInteraction = &interactions.dbQueries[i]
-			break
+	for _, spec := range specs {
+		if spec.Rule == nil {
+			continue
+		}
+		if matchSpanRule(s, *spec.Rule) {
+			traceID, spanID := GetSpanIDs(s)
+			errInfo := ExtractErrorInfo(s)
+
+			attrs := s.Attributes()
+			collectedAttrs := make(map[string]AttributeType)
+			for _, kv := range attrs {
+				collectedAttrs[string(kv.Key)] = kv.Value.AsString()
+			}
+
+			obs := &CustomObservation{
+				Type:       "custom",
+				Subject:    spec.Subject,
+				ID:         spec.Subject,
+				SpanID:     spanID,
+				TraceID:    traceID,
+				Timestamp:  spanStartTimeToHrTime(s),
+				Duration:   spanDurationToHrTime(s),
+				Attributes: collectedAttrs,
+			}
+			if errInfo.Message != "" {
+				obs.ErrorMessage = &errInfo.Message
+			}
+			if errInfo.Type != "" {
+				obs.ErrorType = &errInfo.Type
+			}
+			if errInfo.Stack != "" {
+				obs.Stack = &errInfo.Stack
+			}
+
+			p.ingestMessage(&ObservationMessage{
+				Event:        "observations",
+				Seq:          p.connection.NextSeq(),
+				Observations: []interface{}{obs},
+			})
 		}
 	}
-
-	if queryInteraction == nil {
-		queryHash := hashIDString(fmt.Sprintf("db-query:%s:%s:%s", service.hash, db.hash, queryInfo.NormalizedQuery))
-		newQuery := observedDatabaseQuery{
-			hash:  queryHash,
-			query: queryInfo.NormalizedQuery,
-		}
-		interactions.dbQueries = append(interactions.dbQueries, newQuery)
-		queryInteraction = &interactions.dbQueries[len(interactions.dbQueries)-1]
-
-		msg := &NewObservedDatabaseQueryMessage{
-			Event: "new-interaction",
-			Type:  "db-query",
-			Hash:  queryHash,
-			From:  service.hash,
-			To:    db.hash,
-			Query: queryInfo.PresentableQuery,
-		}
-
-		// Add table operations
-		if selects := getTablesWithOperation(queryInfo.TableOperations, "SELECT"); len(selects) > 0 {
-			msg.Selects = &selects
-		}
-		if inserts := getTablesWithOperation(queryInfo.TableOperations, "INSERT"); len(inserts) > 0 {
-			msg.Inserts = &inserts
-		}
-		if updates := getTablesWithOperation(queryInfo.TableOperations, "UPDATE"); len(updates) > 0 {
-			msg.Updates = &updates
-		}
-		if deletes := getTablesWithOperation(queryInfo.TableOperations, "DELETE"); len(deletes) > 0 {
-			msg.Deletes = &deletes
-		}
-
-		p.mu.Unlock()
-		p.ingestMessage(msg)
-		p.mu.Lock()
-	}
-
-	queryHash := queryInteraction.hash
-	p.mu.Unlock()
-
-	// Create observation using span analyzer
-	obs := CreateDatabaseQueryObservation(s, queryHash)
-
-	p.ingestMessage(&ObservationMessage{
-		Event:        "observations",
-		Seq:          p.nextObservationSeq(),
-		Observations: []interface{}{obs},
-	})
 }
 
 func (p *Processor) getInteractions(from, to string) *interactionSet {
@@ -542,7 +543,6 @@ func (p *Processor) getInteractions(from, to string) *interactionSet {
 		p.observedInteractions[from][to] = &interactionSet{
 			httpRequest:   nil,
 			dbConnections: []observedDatabaseConnection{},
-			dbQueries:     []observedDatabaseQuery{},
 		}
 	}
 	return p.observedInteractions[from][to]
@@ -550,14 +550,6 @@ func (p *Processor) getInteractions(from, to string) *interactionSet {
 
 func (p *Processor) ingestMessage(msg interface{}) {
 	p.connection.SendMessage(msg)
-}
-
-func (p *Processor) nextObservationSeq() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	seq := p.observationsSeq
-	p.observationsSeq++
-	return seq
 }
 
 // Helper functions
@@ -583,7 +575,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		port := parsed.Port()
 		dbName := strings.TrimPrefix(parsed.Path, "/")
 
-		// Scrub credentials
 		parsed.User = nil
 		scrubbed := parsed.String()
 
@@ -634,7 +625,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		name = n
 	}
 
-	// Reconstruct scrubbed connection string
 	scrubbedParts := []string{}
 	for key, value := range kv {
 		if key != "user id" && key != "uid" && key != "password" && key != "pwd" {
@@ -650,23 +640,6 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		port:     port,
 		name:     name,
 	}
-}
-
-func getTablesWithOperation(tableOps map[string][]string, operation string) []string {
-	result := []string{}
-	opUpper := strings.ToUpper(operation)
-	for table, ops := range tableOps {
-		for _, op := range ops {
-			if strings.ToUpper(op) == opUpper {
-				result = append(result, table)
-				break
-			}
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
 }
 
 func spanDurationToHrTime(s sdktrace.ReadOnlySpan) HrTime {
@@ -702,10 +675,60 @@ func getInt64Attribute(attrs []attribute.KeyValue, key string) int64 {
 }
 
 func getStringAttributeFromSet(attrs []attribute.KeyValue, key string) string {
-	for _, attr := range attrs {
-		if string(attr.Key) == key {
-			return attr.Value.AsString()
-		}
+	return getStringAttribute(attrs, key)
+}
+
+func flattenResourceAttributes(attrs []attribute.KeyValue) map[string]AttributeType {
+	result := make(map[string]AttributeType)
+	for _, kv := range attrs {
+		result[string(kv.Key)] = kv.Value.AsString()
 	}
-	return ""
+	return result
+}
+
+// matchSpanRule evaluates a SpanMatcherRule against a span
+func matchSpanRule(s sdktrace.ReadOnlySpan, rule SpanMatcherRule) bool {
+	attrs := s.Attributes()
+	switch rule.Kind {
+	case "type":
+		kindMap := map[string]trace.SpanKind{
+			"client":   trace.SpanKindClient,
+			"server":   trace.SpanKindServer,
+			"internal": trace.SpanKindInternal,
+		}
+		return s.SpanKind() == kindMap[rule.Value]
+	case "attribute-present":
+		for _, attr := range attrs {
+			if string(attr.Key) == rule.Key {
+				return true
+			}
+		}
+		return false
+	case "attribute-absent":
+		for _, attr := range attrs {
+			if string(attr.Key) == rule.Key {
+				return false
+			}
+		}
+		return true
+	case "attribute-equals":
+		return getStringAttribute(attrs, rule.Key) == rule.Value
+	case "attribute-not-equals":
+		return getStringAttribute(attrs, rule.Key) != rule.Value
+	case "all":
+		for _, r := range rule.Rules {
+			if !matchSpanRule(s, r) {
+				return false
+			}
+		}
+		return true
+	case "any":
+		for _, r := range rule.Rules {
+			if matchSpanRule(s, r) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }

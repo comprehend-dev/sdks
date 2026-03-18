@@ -265,8 +265,22 @@ func ExtractErrorInfo(s sdktrace.ReadOnlySpan) ErrorInfo {
 	return ErrorInfo{Message: message, Type: errorType, Stack: stack}
 }
 
+// GetSpanIDs returns the trace ID and span ID for a span as hex strings
+func GetSpanIDs(s sdktrace.ReadOnlySpan) (traceID, spanID string) {
+	ctx := s.SpanContext()
+	return ctx.TraceID().String(), ctx.SpanID().String()
+}
+
+// GetParentSpanID returns the parent span ID as a hex string, or empty string if there is no parent
+func GetParentSpanID(s sdktrace.ReadOnlySpan) string {
+	if s.Parent().IsValid() {
+		return s.Parent().SpanID().String()
+	}
+	return ""
+}
+
 // CreateHTTPServerObservation creates an HTTP server observation from a span
-func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash string) *HttpServerObservation {
+func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash, traceID, spanID string) *HttpServerObservation {
 	attrs := s.Attributes()
 	path := ExtractHTTPPath(attrs)
 
@@ -281,13 +295,14 @@ func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash string) *Htt
 	obs := &HttpServerObservation{
 		Type:      "http-server",
 		Subject:   routeHash,
+		SpanID:    spanID,
+		TraceID:   traceID,
 		Timestamp: timestamp,
 		Path:      path,
 		Status:    status,
 		Duration:  duration,
 	}
 
-	// Optional fields
 	if httpVersion := getStringAttribute(attrs, "http.flavor"); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
@@ -301,7 +316,6 @@ func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash string) *Htt
 		obs.ResponseBytes = &respBytes
 	}
 
-	// Extract error info
 	errInfo := ExtractErrorInfo(s)
 	if errInfo.Message != "" {
 		obs.ErrorMessage = &errInfo.Message
@@ -317,7 +331,7 @@ func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash string) *Htt
 }
 
 // CreateHTTPClientObservation creates an HTTP client observation from a span
-func CreateHTTPClientObservation(s sdktrace.ReadOnlySpan, requestHash, path, method string) *HttpClientObservation {
+func CreateHTTPClientObservation(s sdktrace.ReadOnlySpan, requestHash, path, method, traceID, spanID string) *HttpClientObservation {
 	attrs := s.Attributes()
 	duration := spanDurationToHrTime(s)
 	timestamp := spanStartTimeToHrTime(s)
@@ -325,13 +339,14 @@ func CreateHTTPClientObservation(s sdktrace.ReadOnlySpan, requestHash, path, met
 	obs := &HttpClientObservation{
 		Type:      "http-client",
 		Subject:   requestHash,
+		SpanID:    spanID,
+		TraceID:   traceID,
 		Timestamp: timestamp,
 		Path:      path,
 		Method:    method,
 		Duration:  duration,
 	}
 
-	// Optional fields
 	if status := getInt64Attribute(attrs, "http.status_code"); status > 0 {
 		statusInt := int(status)
 		obs.Status = &statusInt
@@ -346,42 +361,6 @@ func CreateHTTPClientObservation(s sdktrace.ReadOnlySpan, requestHash, path, met
 		obs.ResponseBytes = &respBytes
 	}
 
-	// Extract error info
-	errInfo := ExtractErrorInfo(s)
-	if errInfo.Message != "" {
-		obs.ErrorMessage = &errInfo.Message
-	}
-	if errInfo.Type != "" {
-		obs.ErrorType = &errInfo.Type
-	}
-	if errInfo.Stack != "" {
-		obs.Stack = &errInfo.Stack
-	}
-
-	return obs
-}
-
-// CreateDatabaseQueryObservation creates a database query observation from a span
-func CreateDatabaseQueryObservation(s sdktrace.ReadOnlySpan, queryHash string) *DatabaseQueryObservation {
-	attrs := s.Attributes()
-	duration := spanDurationToHrTime(s)
-	timestamp := spanStartTimeToHrTime(s)
-
-	obs := &DatabaseQueryObservation{
-		Type:      "db-query",
-		Subject:   queryHash,
-		Timestamp: timestamp,
-		Duration:  duration,
-	}
-
-	// Optional fields
-	if returnedRows := getInt64Attribute(attrs, "db.response.returned_rows"); returnedRows > 0 {
-		obs.ReturnedRows = &returnedRows
-	} else if sqlRows := getInt64Attribute(attrs, "db.sql.rows"); sqlRows > 0 {
-		obs.ReturnedRows = &sqlRows
-	}
-
-	// Extract error info
 	errInfo := ExtractErrorInfo(s)
 	if errInfo.Message != "" {
 		obs.ErrorMessage = &errInfo.Message
