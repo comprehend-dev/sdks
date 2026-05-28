@@ -542,8 +542,380 @@ describe('ComprehendDevSpanProcessor', () => {
             await expect(processor.forceFlush()).resolves.toBeUndefined();
         });
 
-        it('onStart should be a no-op', () => {
-            expect(() => processor.onStart({} as any, {} as any)).not.toThrow();
+        it('onStart tracks the span ID', () => {
+            expect(() => processor.onStart(
+                { spanContext: () => ({ spanId: 'test-span-id' }) } as any,
+                {} as any
+            )).not.toThrow();
+        });
+    });
+
+    describe('AI span processing', () => {
+        it('ai-model entity discovery — CLIENT chat span emits ai-model entity, ai-llm-call interaction, and observation', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'anthropic',
+                    'gen_ai.request.model': 'claude-haiku-4.5',
+                    'server.address': 'openrouter.ai',
+                    'gen_ai.usage.input_tokens': 100,
+                    'gen_ai.usage.output_tokens': 50,
+                },
+            });
+
+            processor.onEnd(span);
+
+            // Should emit a new-entity of type ai-model
+            const modelMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-model');
+            expect(modelMsg).toMatchObject({
+                event: 'new-entity',
+                type: 'ai-model',
+                aiSystem: 'anthropic',
+                aiModelName: 'claude-haiku-4.5',
+                host: 'openrouter.ai',
+            });
+            expect(modelMsg.hash).toBeDefined();
+
+            // Should emit a new-interaction of type ai-llm-call from service to model
+            const interactionMsg = sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-llm-call');
+            expect(interactionMsg).toMatchObject({
+                event: 'new-interaction',
+                type: 'ai-llm-call',
+            });
+            expect(interactionMsg.from).toBeDefined();
+            expect(interactionMsg.to).toBe(modelMsg.hash);
+            expect(interactionMsg.hash).toBeDefined();
+
+            // Should emit an observations message of type ai-llm-call carrying token counts
+            const obsMsg = sentMessages.find(m => m.event === 'observations');
+            expect(obsMsg).toBeDefined();
+            const obs = obsMsg.observations.find((o: any) => o.type === 'ai-llm-call');
+            expect(obs).toMatchObject({
+                type: 'ai-llm-call',
+                aiInputTokens: 100,
+                aiOutputTokens: 50,
+            });
+            expect(obs.subject).toBe(interactionMsg.hash);
+        });
+
+        it('ai-agent entity + turn observation — INTERNAL invoke_agent span emits ai-agent entity and ai-agent-turn observation', () => {
+            const span = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'invoke_agent',
+                    'gen_ai.agent.name': 'reynard',
+                },
+            });
+
+            processor.onEnd(span);
+
+            // Should emit a new-entity of type ai-agent
+            const agentMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-agent');
+            expect(agentMsg).toMatchObject({
+                event: 'new-entity',
+                type: 'ai-agent',
+                agentName: 'reynard',
+            });
+            expect(agentMsg.hash).toBeDefined();
+            expect(agentMsg.parent).toBeDefined();
+
+            // Should emit an observations message of type ai-agent-turn
+            const obsMsg = sentMessages.find(m => m.event === 'observations');
+            expect(obsMsg).toBeDefined();
+            const obs = obsMsg.observations.find((o: any) => o.type === 'ai-agent-turn');
+            expect(obs).toMatchObject({
+                type: 'ai-agent-turn',
+                subject: agentMsg.hash,
+            });
+        });
+
+        it('agent attribution for LLM calls — LLM call is deferred until parent agent span ends, then from=agent-hash', () => {
+            // Start the agent span so it's tracked as active
+            processor.onStart(
+                { spanContext: () => ({ spanId: 'agent-span' }) } as any,
+                {} as any
+            );
+
+            // End the LLM call (child of agent span) — should be deferred
+            const llmSpan = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'anthropic',
+                    'gen_ai.request.model': 'claude-haiku-4.5',
+                },
+                parentSpanId: 'agent-span',
+                spanId: 'llm-span',
+            });
+            processor.onEnd(llmSpan);
+
+            // At this point, the agent span hasn't ended yet — no ai-llm-call interaction or observation yet
+            const prematureInteraction = sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-llm-call');
+            expect(prematureInteraction).toBeUndefined();
+            const prematureObs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+            expect(prematureObs).toBeUndefined();
+
+            // Now end the agent span — this should flush the deferred LLM call
+            const agentSpan = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'invoke_agent',
+                    'gen_ai.agent.name': 'reynard',
+                },
+                spanId: 'agent-span',
+            });
+            processor.onEnd(agentSpan);
+
+            // Now the ai-llm-call interaction should have been emitted
+            const interactionMsg = sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-llm-call');
+            expect(interactionMsg).toBeDefined();
+
+            // The ai-agent entity should have been emitted
+            const agentMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-agent');
+            expect(agentMsg).toBeDefined();
+
+            // The from hash of the ai-llm-call should be the agent's hash, not the service hash
+            const serviceMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'service');
+            expect(interactionMsg.from).toBe(agentMsg.hash);
+            expect(interactionMsg.from).not.toBe(serviceMsg.hash);
+
+            // And the observation should exist
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+            expect(obs).toBeDefined();
+            expect(obs.subject).toBe(interactionMsg.hash);
+        });
+
+        it('ai-tool entity + execution observation with agent attribution — tool deferred until agent ends', () => {
+            // Start the agent span so it's tracked as active
+            processor.onStart(
+                { spanContext: () => ({ spanId: 'agent-span-2' }) } as any,
+                {} as any
+            );
+
+            // End the tool span (child of agent span) — should be deferred
+            const toolSpan = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'execute_tool',
+                    'gen_ai.tool.name': 'read_file',
+                },
+                parentSpanId: 'agent-span-2',
+                spanId: 'tool-span',
+            });
+            processor.onEnd(toolSpan);
+
+            // Tool entity and interaction should not be emitted yet
+            expect(sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-tool')).toBeUndefined();
+            expect(sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-tool-use')).toBeUndefined();
+            const prematureObs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-tool-execution');
+            expect(prematureObs).toBeUndefined();
+
+            // End the agent span — this flushes the deferred tool processing
+            const agentSpan = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'invoke_agent',
+                    'gen_ai.agent.name': 'reynard',
+                },
+                spanId: 'agent-span-2',
+            });
+            processor.onEnd(agentSpan);
+
+            const agentMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-agent');
+            expect(agentMsg).toBeDefined();
+
+            // ai-tool entity should use parent=agent-hash
+            const toolMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-tool');
+            expect(toolMsg).toMatchObject({
+                event: 'new-entity',
+                type: 'ai-tool',
+                toolName: 'read_file',
+                parent: agentMsg.hash,
+            });
+            expect(toolMsg.hash).toBeDefined();
+
+            // ai-tool-use interaction should be from agent
+            const toolUseMsg = sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-tool-use');
+            expect(toolUseMsg).toMatchObject({
+                event: 'new-interaction',
+                type: 'ai-tool-use',
+                from: agentMsg.hash,
+                to: toolMsg.hash,
+            });
+
+            // ai-tool-execution observation should exist
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-tool-execution');
+            expect(obs).toMatchObject({
+                type: 'ai-tool-execution',
+                subject: toolUseMsg.hash,
+            });
+        });
+
+        it('token counts on LLM call — all token fields and TTFC are mapped correctly', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'anthropic',
+                    'gen_ai.request.model': 'claude-sonnet-4-5',
+                    'gen_ai.usage.input_tokens': 1000,
+                    'gen_ai.usage.output_tokens': 200,
+                    'gen_ai.usage.cache_read.input_tokens': 800,
+                    'gen_ai.usage.cache_creation.input_tokens': 300,
+                    'gen_ai.usage.reasoning.output_tokens': 50,
+                    'gen_ai.response.time_to_first_chunk': 1.234,
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+
+            expect(obs).toMatchObject({
+                type: 'ai-llm-call',
+                aiInputTokens: 1000,
+                aiOutputTokens: 200,
+                aiCacheReadTokens: 800,
+                aiCacheCreationTokens: 300,
+                aiReasoningTokens: 50,
+                // 1.234 seconds * 1_000_000_000, rounded to integer nanoseconds
+                aiTtfcNs: 1_234_000_000,
+            });
+        });
+
+        it('finish reason — first element of gen_ai.response.finish_reasons becomes aiFinishReason', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'anthropic',
+                    'gen_ai.request.model': 'claude-haiku-4.5',
+                    'gen_ai.response.finish_reasons': ['end_turn', 'stop'],
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+
+            expect(obs).toMatchObject({
+                type: 'ai-llm-call',
+                aiFinishReason: 'end_turn',
+            });
+        });
+
+        it('older OTel semconv — gen_ai.system identifies provider when gen_ai.provider.name absent', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.system': 'anthropic',  // older attribute name
+                    'gen_ai.request.model': 'claude-3-haiku',
+                },
+            });
+
+            processor.onEnd(span);
+
+            const modelMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'ai-model');
+            expect(modelMsg).toBeDefined();
+            expect(modelMsg.aiSystem).toBe('anthropic');
+        });
+
+        it('older OTel semconv — prompt_tokens and completion_tokens map to input/output tokens', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'openai',
+                    'gen_ai.request.model': 'gpt-4o',
+                    'gen_ai.usage.prompt_tokens': 800,
+                    'gen_ai.usage.completion_tokens': 150,
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+            expect(obs).toMatchObject({
+                aiInputTokens: 800,
+                aiOutputTokens: 150,
+            });
+        });
+
+        it('new token attribute names take precedence over old when both present', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'openai',
+                    'gen_ai.request.model': 'gpt-4o',
+                    'gen_ai.usage.input_tokens': 1000,
+                    'gen_ai.usage.prompt_tokens': 800,   // old — should be ignored
+                    'gen_ai.usage.output_tokens': 200,
+                    'gen_ai.usage.completion_tokens': 150, // old — should be ignored
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+            expect(obs).toMatchObject({
+                aiInputTokens: 1000,
+                aiOutputTokens: 200,
+            });
+        });
+
+        it('no agent context — CLIENT chat span with no parent emits immediately with from=service hash', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'gen_ai.operation.name': 'chat',
+                    'gen_ai.provider.name': 'openai',
+                    'gen_ai.request.model': 'gpt-4o',
+                },
+                // No parentSpanId
+            });
+
+            processor.onEnd(span);
+
+            const serviceMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'service');
+            const interactionMsg = sentMessages.find(m => m.event === 'new-interaction' && m.type === 'ai-llm-call');
+
+            expect(interactionMsg).toBeDefined();
+            // from should be the service hash
+            expect(interactionMsg.from).toBe(serviceMsg.hash);
+
+            // Observation should be emitted immediately (not deferred)
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-llm-call');
+            expect(obs).toBeDefined();
         });
     });
 });

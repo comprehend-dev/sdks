@@ -87,6 +87,28 @@ export interface NewObservedHttpServiceMessage extends NewObservedEntityMessage 
     port: number;
 }
 
+export interface NewObservedAIModelMessage extends NewObservedEntityMessage {
+    type: "ai-model";
+    aiSystem: string;
+    aiModelName: string;
+    host?: string;
+}
+
+export interface NewObservedAIAgentMessage extends NewObservedEntityMessage {
+    type: "ai-agent";
+    parent: string;
+    agentName: string;
+    agentId?: string;
+    agentVersion?: string;
+}
+
+export interface NewObservedAIToolMessage extends NewObservedEntityMessage {
+    type: "ai-tool";
+    parent: string;
+    toolName: string;
+    toolType?: string;
+}
+
 export interface ObservedAck {
     type: "ack-observed";
     hash: string;
@@ -113,6 +135,18 @@ export interface NewObservedDatabaseConnectionMessage extends NewObservedInterac
     user?: string;
 }
 
+export interface NewObservedAILLMCallMessage extends NewObservedInteractionMessage {
+    type: "ai-llm-call";
+}
+
+export interface NewObservedAIToolUseMessage extends NewObservedInteractionMessage {
+    type: "ai-tool-use";
+}
+
+export interface NewObservedAIAgentCallMessage extends NewObservedInteractionMessage {
+    type: "ai-agent-call";
+}
+
 
 // Observations
 
@@ -122,7 +156,46 @@ export interface ObservationMessage {
     observations: Array<Observation>;
 }
 
-export type Observation = HttpClientObservation | HttpServerObservation | CustomObservation;
+export interface AiLLMCallObservation extends BaseObservation {
+    type: "ai-llm-call";
+    duration: HrTime;
+    aiInputTokens?: number;
+    aiOutputTokens?: number;
+    aiReasoningTokens?: number;
+    aiCacheReadTokens?: number;
+    aiCacheCreationTokens?: number;
+    aiFinishReason?: string;
+    aiOperation?: string;
+    aiTtfcNs?: number;
+    aiSystemPrompt?: string;
+    aiInputMessages?: string;
+    aiOutputMessages?: string;
+    aiToolDefinitions?: string;
+}
+
+export interface AiAgentTurnObservation extends BaseObservation {
+    type: "ai-agent-turn";
+    duration: HrTime;
+    aiFinishReason?: string;
+}
+
+export interface AiToolExecutionObservation extends BaseObservation {
+    type: "ai-tool-execution";
+    duration: HrTime;
+}
+
+export interface AiEvaluationObservation extends BaseObservation {
+    type: "ai-evaluation";
+    duration?: HrTime;
+    aiEvalName: string;
+    aiEvalScore?: number;
+    aiEvalLabel?: string;
+    aiEvalExplanation?: string;
+    aiEvalModel?: string;
+}
+
+export type Observation = HttpClientObservation | HttpServerObservation | CustomObservation
+    | AiLLMCallObservation | AiAgentTurnObservation | AiToolExecutionObservation | AiEvaluationObservation;
 
 interface BaseObservation {
     subject: string;

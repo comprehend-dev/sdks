@@ -4,11 +4,19 @@ import {Context, SpanKind} from "@opentelemetry/api";
 import {ReadableSpan, Span, SpanProcessor} from "@opentelemetry/sdk-trace-base";
 import {
     AttributeType,
+    AiAgentTurnObservation,
+    AiLLMCallObservation,
+    AiToolExecutionObservation,
     CustomObservation,
     CustomSpanObservationSpecification,
     DatabaseQueryMessage,
     HttpClientObservation,
     HttpServerObservation,
+    NewObservedAIAgentMessage,
+    NewObservedAILLMCallMessage,
+    NewObservedAIModelMessage,
+    NewObservedAIToolMessage,
+    NewObservedAIToolUseMessage,
     NewObservedDatabaseConnectionMessage,
     NewObservedDatabaseMessage,
     NewObservedHttpRequestMessage,
@@ -62,6 +70,18 @@ interface ObservedDatabaseConnection {
     user?: string;
 }
 
+interface ObservedAIModel {
+    hash: string;
+    aiSystem: string;
+    aiModelName: string;
+    host?: string;
+}
+
+interface ObservedAIAgent {
+    hash: string;
+    agentName: string;
+}
+
 const sqlDbSystems = new Set([
     'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
     'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum', 'clickhouse'
@@ -79,6 +99,22 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
     private processContextSet = false;
     private spanObservationSpecs: CustomSpanObservationSpecification[] = [];
 
+    // AI entity caches
+    private observedAIModels: ObservedAIModel[] = [];
+    private observedAIAgents: ObservedAIAgent[] = [];
+    private observedAIToolHashes: Set<string> = new Set();
+    // Known AI interaction hashes: `${fromHash}:${toHash}` → interactionHash
+    private observedAILLMCalls: Map<string, string> = new Map();
+    private observedAIToolUses: Map<string, string> = new Map();
+
+    // Agent-span deferral mechanism:
+    // activeSpanIds: span IDs that have started but not yet ended
+    private readonly activeSpanIds: Set<string> = new Set();
+    // completedAgentSpanEntityHash: spanId → agent entity hash (populated when invoke_agent span ends)
+    private readonly completedAgentSpanEntityHash: Map<string, string> = new Map();
+    // pendingChildSpans: parentSpanId → deferred fns waiting for parent resolution
+    private readonly pendingChildSpans: Map<string, Array<(agentEntityHash: string | null) => void>> = new Map();
+
     constructor(connection: WebSocketConnection) {
         this.connection = connection;
     }
@@ -89,7 +125,8 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         );
     }
 
-    onStart(span: Span, parentContext: Context): void {
+    onStart(span: Span, _parentContext: Context): void {
+        this.activeSpanIds.add(span.spanContext().spanId);
     }
 
     onEnd(span: ReadableSpan): void {
@@ -102,17 +139,24 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
     }
 
     private processSpan(span: ReadableSpan): void {
+        const { spanId } = getSpanContext(span);
+        // Span has ended — remove from active set
+        this.activeSpanIds.delete(spanId);
+
         const currentService = this.discoverService(span);
-        if (!currentService)
+        if (!currentService) {
+            // Still flush pending children (with null = no agent context)
+            this.flushPendingChildren(spanId, null);
             return;
+        }
 
         const attrs = span.attributes;
-        if (span.kind === 1) { // Server span
+        if (span.kind === SpanKind.SERVER) {
             if (attrs['http.route'] && attrs['http.method']) {
                 this.processHTTPRoute(currentService, attrs['http.route'] as string, attrs['http.method'] as string, span);
             }
         }
-        else if (span.kind === 2) { // Client span
+        else if (span.kind === SpanKind.CLIENT) {
             if (attrs['http.url']) {
                 this.processHttpRequest(currentService, attrs['http.url'] as string, span);
             }
@@ -121,11 +165,253 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             this.processDatabaseOperation(currentService, span);
         }
 
+        // AI span processing
+        const operationName = attrs['gen_ai.operation.name'] as string | undefined;
+        const agentName = attrs['gen_ai.agent.name'] as string | undefined;
+
+        let agentEntityHash: string | null = null;
+        if (operationName === 'invoke_agent' && agentName) {
+            agentEntityHash = this.processAIAgentSpan(currentService, span, agentName);
+            this.completedAgentSpanEntityHash.set(spanId, agentEntityHash);
+        }
+
+        // Flush deferred children now that this span's identity is resolved
+        this.flushPendingChildren(spanId, agentEntityHash);
+
+        // LLM call spans (CLIENT, with provider name)
+        const providerName = (attrs['gen_ai.provider.name'] ?? attrs['gen_ai.system']) as string | undefined;
+        if (span.kind === SpanKind.CLIENT && providerName &&
+            (operationName === 'chat' || operationName === 'text_completion' || operationName === 'embed')) {
+            this.processAILLMCallSpan(currentService, span, providerName);
+        }
+
+        // Tool execution spans
+        const toolName = attrs['gen_ai.tool.name'] as string | undefined;
+        if (operationName === 'execute_tool' && toolName) {
+            this.processAIToolSpan(currentService, span, toolName);
+        }
+
         // Report trace span for every span
         this.reportTraceSpan(span);
 
         // Check custom span observation matching
         this.checkCustomSpanMatching(span);
+    }
+
+    // ---------------------------------------------------------------------------
+    // Agent-span deferral helpers
+    // ---------------------------------------------------------------------------
+
+    /**
+     * Execute fn immediately if the parent span's agent identity is already known,
+     * defer if the parent is still active, or execute immediately with null (service)
+     * if the parent is unknown/non-agent.
+     */
+    private deferOrExecute(parentSpanId: string | undefined, fn: (agentHash: string | null) => void): void {
+        if (!parentSpanId) {
+            fn(null);
+            return;
+        }
+        const knownAgentHash = this.completedAgentSpanEntityHash.get(parentSpanId);
+        if (knownAgentHash !== undefined) {
+            fn(knownAgentHash);
+        } else if (this.activeSpanIds.has(parentSpanId)) {
+            const pending = this.pendingChildSpans.get(parentSpanId) ?? [];
+            pending.push(fn);
+            this.pendingChildSpans.set(parentSpanId, pending);
+        } else {
+            // Remote parent or untracked span — use service as from
+            fn(null);
+        }
+    }
+
+    private flushPendingChildren(spanId: string, agentEntityHash: string | null): void {
+        const pending = this.pendingChildSpans.get(spanId);
+        if (pending) {
+            for (const fn of pending) fn(agentEntityHash);
+            this.pendingChildSpans.delete(spanId);
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // AI entity / observation processing
+    // ---------------------------------------------------------------------------
+
+    private processAIAgentSpan(service: ObservedService, span: ReadableSpan, agentName: string): string {
+        const agentHash = hashIdString(`ai-agent:${service.hash}:${agentName}`);
+
+        if (!this.observedAIAgents.find(a => a.hash === agentHash)) {
+            this.observedAIAgents.push({ hash: agentHash, agentName });
+            const attrs = span.attributes;
+            const msg: NewObservedAIAgentMessage = {
+                event: 'new-entity',
+                type: 'ai-agent',
+                hash: agentHash,
+                parent: service.hash,
+                agentName,
+                ...(attrs['gen_ai.agent.id'] ? { agentId: attrs['gen_ai.agent.id'] as string } : {}),
+                ...(attrs['gen_ai.agent.version'] ? { agentVersion: attrs['gen_ai.agent.version'] as string } : {}),
+            };
+            this.ingestMessage(msg);
+        }
+
+        // Emit ai-agent-turn observation
+        const { traceId, spanId } = getSpanContext(span);
+        const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+        const finishReasons = span.attributes['gen_ai.response.finish_reasons'] as string[] | undefined;
+        const obs: AiAgentTurnObservation = {
+            type: 'ai-agent-turn',
+            subject: agentHash,
+            spanId,
+            traceId,
+            timestamp: span.startTime,
+            duration: span.duration,
+            ...(finishReasons?.[0] ? { aiFinishReason: finishReasons[0] } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
+            ...(errorType ? { errorType } : {}),
+            ...(stack ? { stack } : {}),
+        };
+        this.ingestMessage({ event: 'observations', seq: this.connection.nextSeq(), observations: [obs] });
+
+        return agentHash;
+    }
+
+    private processAILLMCallSpan(service: ObservedService, span: ReadableSpan, providerName: string): void {
+        const attrs = span.attributes;
+        const modelName = (attrs['gen_ai.request.model'] ?? attrs['gen_ai.response.model'] ?? 'unknown') as string;
+        const host = attrs['server.address'] as string | undefined;
+
+        // Discover ai-model entity immediately (doesn't depend on agent context)
+        const modelHash = hashIdString(`ai-model:${providerName}:${modelName}:${host ?? ''}`);
+        if (!this.observedAIModels.find(m => m.hash === modelHash)) {
+            this.observedAIModels.push({ hash: modelHash, aiSystem: providerName, aiModelName: modelName, host });
+            const msg: NewObservedAIModelMessage = {
+                event: 'new-entity',
+                type: 'ai-model',
+                hash: modelHash,
+                aiSystem: providerName,
+                aiModelName: modelName,
+                ...(host ? { host } : {}),
+            };
+            this.ingestMessage(msg);
+        }
+
+        // Defer interaction + observation until parent agent span is resolved
+        const parentSpanId = getParentSpanId(span) || undefined;
+        this.deferOrExecute(parentSpanId, (agentEntityHash) => {
+            this.emitAILLMCall(service, span, modelHash, agentEntityHash);
+        });
+    }
+
+    private emitAILLMCall(service: ObservedService, span: ReadableSpan, modelHash: string, agentEntityHash: string | null): void {
+        const fromHash = agentEntityHash ?? service.hash;
+        const interactionKey = `${fromHash}:${modelHash}`;
+        let interactionHash = this.observedAILLMCalls.get(interactionKey);
+        if (!interactionHash) {
+            interactionHash = hashIdString(`ai-llm-call:${fromHash}:${modelHash}`);
+            this.observedAILLMCalls.set(interactionKey, interactionHash);
+            const msg: NewObservedAILLMCallMessage = {
+                event: 'new-interaction',
+                type: 'ai-llm-call',
+                hash: interactionHash,
+                from: fromHash,
+                to: modelHash,
+            };
+            this.ingestMessage(msg);
+        }
+
+        const attrs = span.attributes;
+        const { traceId, spanId } = getSpanContext(span);
+        const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+        const finishReasons = attrs['gen_ai.response.finish_reasons'] as string[] | undefined;
+        const ttfcSec = attrs['gen_ai.response.time_to_first_chunk'] as number | undefined;
+        const operationName = attrs['gen_ai.operation.name'] as string | undefined;
+
+        const inputTokens = (attrs['gen_ai.usage.input_tokens'] ?? attrs['gen_ai.usage.prompt_tokens']) as number | undefined;
+        const outputTokens = (attrs['gen_ai.usage.output_tokens'] ?? attrs['gen_ai.usage.completion_tokens']) as number | undefined;
+
+        const obs: AiLLMCallObservation = {
+            type: 'ai-llm-call',
+            subject: interactionHash,
+            spanId,
+            traceId,
+            timestamp: span.startTime,
+            duration: span.duration,
+            ...(inputTokens !== undefined ? { aiInputTokens: inputTokens } : {}),
+            ...(outputTokens !== undefined ? { aiOutputTokens: outputTokens } : {}),
+            ...(attrs['gen_ai.usage.reasoning.output_tokens'] !== undefined ? { aiReasoningTokens: attrs['gen_ai.usage.reasoning.output_tokens'] as number } : {}),
+            ...(attrs['gen_ai.usage.cache_read.input_tokens'] !== undefined ? { aiCacheReadTokens: attrs['gen_ai.usage.cache_read.input_tokens'] as number } : {}),
+            ...(attrs['gen_ai.usage.cache_creation.input_tokens'] !== undefined ? { aiCacheCreationTokens: attrs['gen_ai.usage.cache_creation.input_tokens'] as number } : {}),
+            ...(finishReasons?.[0] ? { aiFinishReason: finishReasons[0] } : {}),
+            ...(operationName ? { aiOperation: operationName } : {}),
+            ...(ttfcSec !== undefined ? { aiTtfcNs: Math.round(ttfcSec * 1_000_000_000) } : {}),
+            ...(attrs['gen_ai.system_instructions'] ? { aiSystemPrompt: attrs['gen_ai.system_instructions'] as string } : {}),
+            ...(attrs['gen_ai.input.messages'] ? { aiInputMessages: attrs['gen_ai.input.messages'] as string } : {}),
+            ...(attrs['gen_ai.output.messages'] ? { aiOutputMessages: attrs['gen_ai.output.messages'] as string } : {}),
+            ...(attrs['gen_ai.tool.definitions'] ? { aiToolDefinitions: attrs['gen_ai.tool.definitions'] as string } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
+            ...(errorType ? { errorType } : {}),
+            ...(stack ? { stack } : {}),
+        };
+        this.ingestMessage({ event: 'observations', seq: this.connection.nextSeq(), observations: [obs] });
+    }
+
+    private processAIToolSpan(service: ObservedService, span: ReadableSpan, toolName: string): void {
+        const attrs = span.attributes;
+        const toolType = attrs['gen_ai.tool.type'] as string | undefined;
+        const parentSpanId = getParentSpanId(span) || undefined;
+
+        // Everything deferred: tool entity identity includes the agent/service hash
+        this.deferOrExecute(parentSpanId, (agentEntityHash) => {
+            const fromHash = agentEntityHash ?? service.hash;
+
+            // Discover ai-tool entity
+            const toolHash = hashIdString(`ai-tool:${fromHash}:${toolName}`);
+            if (!this.observedAIToolHashes.has(toolHash)) {
+                this.observedAIToolHashes.add(toolHash);
+                const msg: NewObservedAIToolMessage = {
+                    event: 'new-entity',
+                    type: 'ai-tool',
+                    hash: toolHash,
+                    parent: fromHash,
+                    toolName,
+                    ...(toolType ? { toolType } : {}),
+                };
+                this.ingestMessage(msg);
+            }
+
+            // Discover ai-tool-use interaction
+            const interactionKey = `${fromHash}:${toolHash}`;
+            let interactionHash = this.observedAIToolUses.get(interactionKey);
+            if (!interactionHash) {
+                interactionHash = hashIdString(`ai-tool-use:${fromHash}:${toolHash}`);
+                this.observedAIToolUses.set(interactionKey, interactionHash);
+                const msg: NewObservedAIToolUseMessage = {
+                    event: 'new-interaction',
+                    type: 'ai-tool-use',
+                    hash: interactionHash,
+                    from: fromHash,
+                    to: toolHash,
+                };
+                this.ingestMessage(msg);
+            }
+
+            // Emit ai-tool-execution observation
+            const { traceId, spanId } = getSpanContext(span);
+            const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
+            const obs: AiToolExecutionObservation = {
+                type: 'ai-tool-execution',
+                subject: interactionHash,
+                spanId,
+                traceId,
+                timestamp: span.startTime,
+                duration: span.duration,
+                ...(errorMessage ? { errorMessage } : {}),
+                ...(errorType ? { errorType } : {}),
+                ...(stack ? { stack } : {}),
+            };
+            this.ingestMessage({ event: 'observations', seq: this.connection.nextSeq(), observations: [obs] });
+        });
     }
 
     private discoverService(span: ReadableSpan): ObservedService | undefined {
