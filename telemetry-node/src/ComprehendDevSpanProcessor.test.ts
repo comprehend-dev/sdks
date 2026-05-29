@@ -250,6 +250,92 @@ describe('ComprehendDevSpanProcessor', () => {
                 traceId: 'trace-xyz',
             });
         });
+
+        it('new HTTP semconv — url.full + http.request.method + http.response.status_code', () => {
+            const span = createMockSpan({
+                kind: SpanKind.CLIENT,
+                attributes: {
+                    'url.full': 'https://api.external.com/v2/data',
+                    'http.request.method': 'POST',
+                    'http.response.status_code': 201,
+                    'network.protocol.version': '2',
+                    'http.request.body.size': 512,
+                    'http.response.body.size': 128,
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages.find(m => m.event === 'observations')
+                ?.observations[0] as HttpClientObservation;
+            expect(obs).toMatchObject({
+                type: 'http-client',
+                path: '/v2/data',
+                method: 'POST',
+                status: 201,
+                httpVersion: '2',
+                requestBytes: 512,
+                responseBytes: 128,
+            });
+        });
+    });
+
+    describe('HTTP Server Processing — new semconv', () => {
+        it('new HTTP semconv — http.request.method + url.path + http.response.status_code', () => {
+            const span = createMockSpan({
+                kind: SpanKind.SERVER,
+                attributes: {
+                    'http.route': '/api/items/{id}',
+                    'http.request.method': 'PUT',
+                    'url.path': '/api/items/42',
+                    'http.response.status_code': 204,
+                    'network.protocol.version': '1.1',
+                    'user_agent.original': 'Mozilla/5.0',
+                    'http.request.body.size': 256,
+                    'http.response.body.size': 0,
+                },
+            });
+
+            processor.onEnd(span);
+
+            const obs = sentMessages.find(m => m.event === 'observations')
+                ?.observations[0] as HttpServerObservation;
+            expect(obs).toMatchObject({
+                type: 'http-server',
+                path: '/api/items/42',
+                status: 204,
+                httpVersion: '1.1',
+                userAgent: 'Mozilla/5.0',
+                requestBytes: 256,
+                responseBytes: 0,
+            });
+        });
+
+        it('new attributes take precedence over old when both present', () => {
+            const span = createMockSpan({
+                kind: SpanKind.SERVER,
+                attributes: {
+                    'http.route': '/api/test',
+                    'http.request.method': 'GET',
+                    'http.method': 'POST',              // old — should be ignored
+                    'http.response.status_code': 200,
+                    'http.status_code': 500,            // old — should be ignored
+                    'url.path': '/api/test',
+                    'network.protocol.version': '2',
+                    'http.flavor': '1.1',               // old — should be ignored
+                },
+            });
+
+            processor.onEnd(span);
+
+            const routeMsg = sentMessages.find(m => m.type === 'http-route');
+            expect(routeMsg?.method).toBe('GET');
+
+            const obs = sentMessages.find(m => m.event === 'observations')
+                ?.observations[0] as HttpServerObservation;
+            expect(obs.status).toBe(200);
+            expect(obs.httpVersion).toBe('2');
+        });
     });
 
     describe('Database Processing', () => {

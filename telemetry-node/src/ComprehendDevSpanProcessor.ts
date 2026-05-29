@@ -152,13 +152,15 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
 
         const attrs = span.attributes;
         if (span.kind === SpanKind.SERVER) {
-            if (attrs['http.route'] && attrs['http.method']) {
-                this.processHTTPRoute(currentService, attrs['http.route'] as string, attrs['http.method'] as string, span);
+            const httpMethod = (attrs['http.request.method'] ?? attrs['http.method']) as string | undefined;
+            if (attrs['http.route'] && httpMethod) {
+                this.processHTTPRoute(currentService, attrs['http.route'] as string, httpMethod, span);
             }
         }
         else if (span.kind === SpanKind.CLIENT) {
-            if (attrs['http.url']) {
-                this.processHttpRequest(currentService, attrs['http.url'] as string, span);
+            const httpUrl = (attrs['url.full'] ?? attrs['http.url']) as string | undefined;
+            if (httpUrl) {
+                this.processHttpRequest(currentService, httpUrl, span);
             }
         }
         if (attrs['db.system']) {
@@ -480,34 +482,30 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         // Extract the request path, making sure we strip any query string.
         const attrs = span.attributes;
         let path: string;
-        if (attrs['http.target']) {
+        const rawTarget = (attrs['url.path'] ?? attrs['http.target']) as string | undefined;
+        const rawUrl = (attrs['url.full'] ?? attrs['http.url']) as string | undefined;
+        if (rawTarget) {
             try {
-                const rawTarget = attrs['http.target'] as string;
-                const fakeUrl = new URL(rawTarget, 'http://placeholder');
-                path = fakeUrl.pathname;
+                path = new URL(rawTarget, 'http://placeholder').pathname;
             } catch {
                 path = '/';
             }
-        }
-        else if (attrs['http.url']) {
+        } else if (rawUrl) {
             try {
-                const rawUrl = attrs['http.url'] as string;
-                const parsed = new URL(rawUrl);
-                path = parsed.pathname;
+                path = new URL(rawUrl).pathname;
             } catch {
                 path = '/';
             }
-        }
-        else {
+        } else {
             path = '/';
         }
 
-        const status = attrs['http.status_code'] as number | undefined ?? 0;
+        const status = ((attrs['http.response.status_code'] ?? attrs['http.status_code']) as number | undefined) ?? 0;
         const duration = span.duration;
-        const httpVersion = attrs['http.flavor'] as string | undefined;
-        const userAgent = attrs['http.user_agent'] as string | undefined;
-        const requestBytes = attrs['http.request_content_length'] as number | undefined;
-        const responseBytes = attrs['http.response_content_length'] as number | undefined;
+        const httpVersion = (attrs['network.protocol.version'] ?? attrs['http.flavor']) as string | undefined;
+        const userAgent = (attrs['user_agent.original'] ?? attrs['http.user_agent']) as string | undefined;
+        const requestBytes = (attrs['http.request.body.size'] ?? attrs['http.request_content_length']) as number | undefined;
+        const responseBytes = (attrs['http.response.body.size'] ?? attrs['http.response_content_length']) as number | undefined;
         const { message: errorMessage, type: errorType, stack: stack } = extractErrorInfo(span);
         const { traceId, spanId } = getSpanContext(span);
         const observation: HttpServerObservation = {
@@ -665,14 +663,14 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
 
         const attrs = span.attributes;
         const path = parsed.pathname || '/';
-        const method = span.attributes['http.method'] as string;
+        const method = (attrs['http.request.method'] ?? attrs['http.method']) as string | undefined;
         if (!method)
             return;
-        const status = attrs['http.status_code'] as number | undefined;
+        const status = (attrs['http.response.status_code'] ?? attrs['http.status_code']) as number | undefined;
         const duration = span.duration;
-        const httpVersion = span.attributes['http.flavor'] as string | undefined;
-        const requestBytes = attrs['http.request_content_length'] as number | undefined;
-        const responseBytes = attrs['http.response_content_length'] as number | undefined;
+        const httpVersion = (attrs['network.protocol.version'] ?? attrs['http.flavor']) as string | undefined;
+        const requestBytes = (attrs['http.request.body.size'] ?? attrs['http.request_content_length']) as number | undefined;
+        const responseBytes = (attrs['http.response.body.size'] ?? attrs['http.response_content_length']) as number | undefined;
         const { message: errorMessage, type: errorType, stack } = extractErrorInfo(span);
         const { traceId, spanId } = getSpanContext(span);
         const observation: HttpClientObservation = {
