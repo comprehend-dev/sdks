@@ -202,8 +202,8 @@ class WebSocketConnection:
             try:
                 serialized = serialize_message(message)
                 self.socket.send(serialized)
-            except Exception:
-                pass
+            except Exception as e:
+                self._log(f"Failed to send message over WebSocket: {e}")
 
     def _send_context_start(self) -> None:
         if not self._process_context:

@@ -25,6 +25,7 @@ from opentelemetry.sdk.metrics import (
 from .websocket_connection import WebSocketConnection
 from .wire_protocol import (
     AttributeType,
+    filter_scalar_attributes,
     CustomCumulativeMetricSpecification,
     CustomMetricSpecification,
     CustomTimeSeriesMetricSpecification,
@@ -199,11 +200,6 @@ def _extract_attributes(
     attrs: Dict,
     filter_keys: Optional[List[str]] = None,
 ) -> Dict[str, AttributeType]:
-    result: Dict[str, AttributeType] = {}
-    for key, value in attrs.items():
-        if value is None:
-            continue
-        if filter_keys and key not in filter_keys:
-            continue
-        result[key] = value
-    return result
+    if filter_keys:
+        attrs = {key: value for key, value in attrs.items() if key in filter_keys}
+    return filter_scalar_attributes(attrs)

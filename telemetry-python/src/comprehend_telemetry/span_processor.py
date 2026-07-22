@@ -11,6 +11,7 @@ from opentelemetry.trace import Context, SpanKind, StatusCode
 from .websocket_connection import WebSocketConnection
 from .wire_protocol import (
     AttributeType,
+    filter_scalar_attributes,
     CustomMetricSpecification,
     CustomObservation,
     CustomSpanObservationSpecification,
@@ -689,10 +690,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             if spec.rule and match_span_rule(span, spec.rule):
                 span_ctx = get_span_context(span)
                 error_info = extract_error_info(span)
-                collected_attrs: Dict[str, AttributeType] = {}
-                for key, value in span.attributes.items():
-                    if value is not None:
-                        collected_attrs[key] = value
+                collected_attrs: Dict[str, AttributeType] = filter_scalar_attributes(span.attributes)
 
                 duration_ns = span.end_time - span.start_time if span.end_time else 0
                 observation = CustomObservation(

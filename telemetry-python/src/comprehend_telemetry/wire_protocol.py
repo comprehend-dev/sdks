@@ -11,6 +11,14 @@ HrTime = int  # nanoseconds since epoch
 AttributeType = Union[str, int, float, bool]
 
 
+def filter_scalar_attributes(attrs: Dict[str, Any]) -> Dict[str, AttributeType]:
+    """Keep only str/int/float/bool values; the wire protocol's AttributeType has no array/sequence variant."""
+    return {
+        key: value for key, value in attrs.items()
+        if isinstance(value, (str, int, float, bool))
+    }
+
+
 # Utility functions for time conversion
 def hrtime_to_tuple(ns_time: int) -> List[int]:
     """Convert nanosecond timestamp to [seconds, nanoseconds] tuple for wire protocol."""
