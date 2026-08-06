@@ -163,7 +163,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 this.processHttpRequest(currentService, httpUrl, span);
             }
         }
-        if (attrs['db.system']) {
+        if (attrs['db.system.name'] ?? attrs['db.system']) {
             this.processDatabaseOperation(currentService, span);
         }
 
@@ -534,7 +534,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
 
     private processDatabaseOperation(currentService: ObservedService, span: ReadableSpan): void {
         const attrs = span.attributes;
-        const system = attrs['db.system'] as string;
+        const system = (attrs['db.system.name'] ?? attrs['db.system']) as string;
         const rawConnection = attrs['db.connection_string'] as string | undefined;
         const parsed = rawConnection
             ? parseDatabaseConnectionStringRaw(rawConnection)
@@ -595,7 +595,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         }
 
         // For SQL databases, send raw query to server for analysis
-        if (sqlDbSystems.has(system) && attrs['db.statement']) {
+        if (sqlDbSystems.has(system) && (attrs['db.query.text'] ?? attrs['db.statement'])) {
             const duration = span.duration;
             const returnedRows = (attrs['db.response.returned_rows'] as number | undefined)
                 ?? (attrs['db.sql.rows'] as number | undefined);
@@ -604,7 +604,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             const dbQueryMessage: DatabaseQueryMessage = {
                 event: "db-query",
                 seq: this.connection.nextSeq(),
-                query: attrs['db.statement'] as string,
+                query: (attrs['db.query.text'] ?? attrs['db.statement']) as string,
                 from: currentService.hash,
                 to: observedDatabase.hash,
                 timestamp: span.startTime,

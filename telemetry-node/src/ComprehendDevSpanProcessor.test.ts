@@ -406,6 +406,55 @@ describe('ComprehendDevSpanProcessor', () => {
             const dbQueryMessages = sentMessages.filter(m => m.event === 'db-query');
             expect(dbQueryMessages).toHaveLength(0);
         });
+
+        it('new DB semconv — db.system.name + db.query.text', () => {
+            const span = createMockSpan({
+                attributes: {
+                    'db.system.name': 'postgresql',
+                    'db.query.text': 'SELECT * FROM users WHERE id = $1',
+                    'db.namespace': 'myapp',
+                    'server.address': 'localhost',
+                    'db.response.returned_rows': 1
+                }
+            });
+
+            processor.onEnd(span);
+
+            const databaseMessage = sentMessages.find(m => m.type === 'database');
+            expect(databaseMessage).toMatchObject({
+                type: 'database',
+                system: 'postgresql',
+                name: 'myapp',
+            });
+
+            const dbQueryMsg = sentMessages.find(m => m.event === 'db-query') as DatabaseQueryMessage;
+            expect(dbQueryMsg).toMatchObject({
+                event: 'db-query',
+                query: 'SELECT * FROM users WHERE id = $1',
+                returnedRows: 1,
+            });
+        });
+
+        it('new attributes take precedence over old when both present', () => {
+            const span = createMockSpan({
+                attributes: {
+                    'db.system.name': 'postgresql',
+                    'db.system': 'mysql',                                          // old — should be ignored
+                    'db.query.text': 'SELECT 1',
+                    'db.statement': 'SELECT 2',                                     // old — should be ignored
+                    'db.namespace': 'myapp',
+                    'server.address': 'localhost',
+                }
+            });
+
+            processor.onEnd(span);
+
+            const databaseMessage = sentMessages.find(m => m.type === 'database');
+            expect(databaseMessage?.system).toBe('postgresql');
+
+            const dbQueryMsg = sentMessages.find(m => m.event === 'db-query') as DatabaseQueryMessage;
+            expect(dbQueryMsg.query).toBe('SELECT 1');
+        });
     });
 
     describe('Trace Span Reporting', () => {
