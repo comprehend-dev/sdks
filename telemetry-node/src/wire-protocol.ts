@@ -182,6 +182,9 @@ export interface AiAgentTurnObservation extends BaseObservation {
 export interface AiToolExecutionObservation extends BaseObservation {
     type: "ai-tool-execution";
     duration: HrTime;
+    aiToolCallId?: string;
+    aiToolCallArguments?: string;
+    aiToolCallResult?: string;
 }
 
 export interface AiEvaluationObservation extends BaseObservation {

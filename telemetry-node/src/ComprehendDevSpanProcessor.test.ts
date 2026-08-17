@@ -899,6 +899,53 @@ describe('ComprehendDevSpanProcessor', () => {
             });
         });
 
+        it('tool call id/arguments/result — forwarded from gen_ai.tool.call.* span attributes onto the observation', () => {
+            const toolSpan = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'execute_tool',
+                    'gen_ai.tool.name': 'read_file',
+                    'gen_ai.tool.call.id': 'call_abc123',
+                    'gen_ai.tool.call.arguments': '{"path":"/tmp/foo.txt"}',
+                    'gen_ai.tool.call.result': '{"content":"hello"}',
+                },
+                spanId: 'tool-span-args',
+            });
+            processor.onEnd(toolSpan);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-tool-execution');
+            expect(obs).toMatchObject({
+                type: 'ai-tool-execution',
+                aiToolCallId: 'call_abc123',
+                aiToolCallArguments: '{"path":"/tmp/foo.txt"}',
+                aiToolCallResult: '{"content":"hello"}',
+            });
+        });
+
+        it('tool call id/arguments/result — omitted from the observation when absent on the span', () => {
+            const toolSpan = createMockSpan({
+                kind: SpanKind.INTERNAL,
+                attributes: {
+                    'gen_ai.operation.name': 'execute_tool',
+                    'gen_ai.tool.name': 'read_file',
+                },
+                spanId: 'tool-span-no-args',
+            });
+            processor.onEnd(toolSpan);
+
+            const obs = sentMessages
+                .filter(m => m.event === 'observations')
+                .flatMap(m => m.observations)
+                .find((o: any) => o.type === 'ai-tool-execution');
+            expect(obs).toBeDefined();
+            expect(obs.aiToolCallId).toBeUndefined();
+            expect(obs.aiToolCallArguments).toBeUndefined();
+            expect(obs.aiToolCallResult).toBeUndefined();
+        });
+
         it('token counts on LLM call — all token fields and TTFC are mapped correctly', () => {
             const span = createMockSpan({
                 kind: SpanKind.CLIENT,
