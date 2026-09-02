@@ -281,6 +281,54 @@ describe('ComprehendMetricsExporter', () => {
             expect(tsMsg.data[0].subject.length).toBe(64); // SHA256 hex
         });
 
+        it('should derive the same service subject from deployment.environment.name as from the older deployment.environment', () => {
+            const metric = [{
+                name: 'process.runtime.nodejs.memory.heap.used',
+                unit: 'By',
+                dataPointType: DataPointType.GAUGE,
+                dataPoints: [{ endTime: [0, 0] as [number, number], attributes: {}, value: 100 }],
+            }];
+
+            exporter.export(createResourceMetrics(metric, {
+                'service.name': 'my-svc', 'service.namespace': 'ns', 'deployment.environment': 'prod',
+            }), jest.fn());
+            const hashFromLegacyKey = sentMessages.find(m => m.event === 'timeseries').data[0].subject;
+
+            sentMessages.length = 0;
+            exporter = new ComprehendMetricsExporter(mockConnection);
+            exporter.export(createResourceMetrics(metric, {
+                'service.name': 'my-svc', 'service.namespace': 'ns', 'deployment.environment.name': 'prod',
+            }), jest.fn());
+            const hashFromModernKey = sentMessages.find(m => m.event === 'timeseries').data[0].subject;
+
+            expect(hashFromModernKey).toBe(hashFromLegacyKey);
+        });
+
+        it('should prefer deployment.environment.name over deployment.environment when both are present', () => {
+            const metric = [{
+                name: 'process.runtime.nodejs.memory.heap.used',
+                unit: 'By',
+                dataPointType: DataPointType.GAUGE,
+                dataPoints: [{ endTime: [0, 0] as [number, number], attributes: {}, value: 100 }],
+            }];
+
+            exporter.export(createResourceMetrics(metric, {
+                'service.name': 'my-svc', 'service.namespace': 'ns', 'deployment.environment.name': 'prod',
+            }), jest.fn());
+            const hashFromModernOnly = sentMessages.find(m => m.event === 'timeseries').data[0].subject;
+
+            sentMessages.length = 0;
+            exporter = new ComprehendMetricsExporter(mockConnection);
+            exporter.export(createResourceMetrics(metric, {
+                'service.name': 'my-svc', 'service.namespace': 'ns',
+                'deployment.environment': 'staging', // should be ignored in favor of the modern key below
+                'deployment.environment.name': 'prod',
+            }), jest.fn());
+            const hashFromBoth = sentMessages.find(m => m.event === 'timeseries').data[0].subject;
+
+            expect(hashFromBoth).toBe(hashFromModernOnly);
+        });
+
         it('should skip known metrics when no service.name in resource', () => {
             const rm = createResourceMetrics([{
                 name: 'process.runtime.nodejs.memory.heap.used',

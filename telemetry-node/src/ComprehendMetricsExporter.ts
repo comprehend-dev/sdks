@@ -18,6 +18,7 @@ import {
     TimeSeriesDataPoint,
 } from './wire-protocol';
 import { WebSocketConnection } from './WebSocketConnection';
+import { getDeploymentEnvironment } from './util';
 
 /**
  * Well-known Node.js runtime metric names that we forward as timeseries (gauge) metrics.
@@ -178,7 +179,7 @@ export class ComprehendMetricsExporter implements PushMetricExporter {
         const name = attrs['service.name'] as string | undefined;
         if (!name) return null;
         const namespace = attrs['service.namespace'] as string | undefined;
-        const environment = attrs['deployment.environment'] as string | undefined;
+        const environment = getDeploymentEnvironment(attrs);
         const idString = `service:${name}:${namespace ?? ''}:${environment ?? ''}`;
         return hashIdString(idString);
     }

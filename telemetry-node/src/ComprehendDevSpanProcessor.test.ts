@@ -121,6 +121,42 @@ describe('ComprehendDevSpanProcessor', () => {
             expect(serviceMsg.hash).toBeDefined();
         });
 
+        it('should read deployment.environment.name (the current semconv key) as the environment', () => {
+            const span = createMockSpan({
+                resourceAttributes: {
+                    'service.name': 'my-api',
+                    'service.namespace': 'production',
+                    'deployment.environment.name': 'prod'
+                }
+            });
+
+            processor.onEnd(span);
+
+            const serviceMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'service');
+            expect(serviceMsg).toMatchObject({
+                event: 'new-entity',
+                type: 'service',
+                name: 'my-api',
+                namespace: 'production',
+                environment: 'prod'
+            });
+        });
+
+        it('should prefer deployment.environment.name over the older deployment.environment when both are present', () => {
+            const span = createMockSpan({
+                resourceAttributes: {
+                    'service.name': 'my-api',
+                    'deployment.environment': 'staging', // should be ignored in favor of the modern key below
+                    'deployment.environment.name': 'prod'
+                }
+            });
+
+            processor.onEnd(span);
+
+            const serviceMsg = sentMessages.find(m => m.event === 'new-entity' && m.type === 'service');
+            expect(serviceMsg).toMatchObject({ environment: 'prod' });
+        });
+
         it('should not duplicate service registrations', () => {
             const span1 = createMockSpan({ resourceAttributes: { 'service.name': 'my-api' } });
             const span2 = createMockSpan({ resourceAttributes: { 'service.name': 'my-api' } });

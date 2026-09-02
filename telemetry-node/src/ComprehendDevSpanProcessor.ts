@@ -29,6 +29,7 @@ import {
     CustomMetricSpecification,
 } from "./wire-protocol";
 import {WebSocketConnection} from "./WebSocketConnection";
+import {getDeploymentEnvironment} from "./util";
 
 interface ObservedService {
     name: string;
@@ -425,7 +426,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         if (!name)
             return;
         const namespace = resAttrs['service.namespace'] as string | undefined;
-        const environment = resAttrs['deployment.environment'] as string | undefined;
+        const environment = getDeploymentEnvironment(resAttrs);
         const existing = this.observedServices.find(s =>
             s.name === name &&
             s.namespace === namespace &&
