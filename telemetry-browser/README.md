@@ -97,6 +97,26 @@ const sdk = new ComprehendSDK({
 
 The function is called for every view (initial page load and subsequent navigations). It can return attributes synchronously or as a `Promise` for async use cases (e.g., looking up a route definition).
 
+### URL Redaction
+
+The SDK sends the page URL with the application context and every view. If your URLs can carry secrets, such as one-time codes on an OAuth callback page, provide a `redactUrl` function to clean them up first:
+
+```typescript
+const sdk = new ComprehendSDK({
+    organization: 'your-org-name',
+    token: 'your-api-token',
+    serviceName: 'web-frontend',
+    redactUrl: (url) => {
+        const parsed = new URL(url);
+        parsed.searchParams.delete('code');
+        parsed.searchParams.delete('state');
+        return parsed.toString();
+    },
+});
+```
+
+`viewAttributes` receives the redacted URL too.
+
 ### User Flow Context
 
 Track user flows (e.g., checkout, onboarding, account setup) to correlate telemetry with what the user is trying to accomplish:
@@ -158,6 +178,7 @@ const sdk = new ComprehendSDK({
     environment?: string;          // Optional deployment environment
     debug?: boolean | ((message: string) => void); // Debug logging
     viewAttributes?: (url: string) => Record<string, AttributeType> | Promise<Record<string, AttributeType>>;
+    redactUrl?: (url: string) => string; // Clean the page URL before it is sent
 });
 
 sdk.getSpanProcessor();     // Returns a SpanProcessor for OpenTelemetry

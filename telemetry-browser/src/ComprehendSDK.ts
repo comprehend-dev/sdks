@@ -7,6 +7,7 @@ import { ComprehendMetricsExporter } from './ComprehendMetricsExporter';
 
 export type LogFn = (message: string) => void;
 export type ViewAttributesFn = (url: string) => Record<string, AttributeType> | Promise<Record<string, AttributeType>>;
+export type RedactUrlFn = (url: string) => string;
 
 const SESSION_STORAGE_KEY = 'comprehend-user-flow';
 
@@ -15,6 +16,7 @@ export class ComprehendSDK {
     private readonly serviceEntityHash: string;
     private readonly correlationId: string;
     private readonly viewAttributesFn?: ViewAttributesFn;
+    private readonly redactUrlFn?: RedactUrlFn;
     private spanProcessor: ComprehendDevSpanProcessor | null = null;
     private metricsExporter: ComprehendMetricsExporter | null = null;
     private customMetricListeners: Array<(specs: CustomMetricSpecification[]) => void> = [];
@@ -38,6 +40,7 @@ export class ComprehendSDK {
         environment?: string,
         debug?: boolean | LogFn,
         viewAttributes?: ViewAttributesFn,
+        redactUrl?: RedactUrlFn,
     }) {
         const logger = options.debug === true ? console.log
                       : options.debug === false ? undefined
@@ -45,6 +48,7 @@ export class ComprehendSDK {
 
         this.correlationId = crypto.randomUUID();
         this.viewAttributesFn = options.viewAttributes;
+        this.redactUrlFn = options.redactUrl;
 
         // Compute service entity hash
         const idString = `service:${options.serviceName}:${options.serviceNamespace ?? ''}:${options.environment ?? ''}`;
@@ -86,12 +90,12 @@ export class ComprehendSDK {
         }
 
         // Set application context
-        const url = typeof window !== 'undefined' ? window.location.href : undefined;
+        const url = typeof window !== 'undefined' ? this.currentUrl() : undefined;
         this.connection.setApplicationContext(this.serviceEntityHash, this.correlationId, url, attributes);
 
         // Start initial view
         if (typeof window !== 'undefined') {
-            this.startViewWithAttributes(window.location.href);
+            this.startViewWithAttributes(this.currentUrl());
             this.hookHistoryApi();
         }
 
@@ -117,7 +121,7 @@ export class ComprehendSDK {
                 if (document.visibilityState === 'hidden') {
                     this.connection.endView();
                 } else {
-                    this.startViewWithAttributes(window.location.href);
+                    this.startViewWithAttributes(this.currentUrl());
                 }
             };
             document.addEventListener('visibilitychange', this.visibilityChangeHandler);
@@ -128,6 +132,11 @@ export class ComprehendSDK {
         for (const listener of this.customMetricListeners) {
             listener(specs);
         }
+    }
+
+    private currentUrl(): string {
+        const url = window.location.href;
+        return this.redactUrlFn ? this.redactUrlFn(url) : url;
     }
 
     private startViewWithAttributes(url: string): void {
@@ -154,7 +163,7 @@ export class ComprehendSDK {
 
         const onNavigation = () => {
             this.connection.endView();
-            this.startViewWithAttributes(window.location.href);
+            this.startViewWithAttributes(this.currentUrl());
         };
 
         history.pushState = (...args: Parameters<typeof history.pushState>) => {

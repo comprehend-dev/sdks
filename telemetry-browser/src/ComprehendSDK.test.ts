@@ -313,6 +313,61 @@ describe('ComprehendSDK', () => {
         });
     });
 
+    describe('URL redaction', () => {
+        const redactUrl = (url: string) => {
+            const parsed = new URL(url);
+            parsed.searchParams.delete('code');
+            return parsed.toString();
+        };
+
+        afterEach(() => {
+            window.history.replaceState({}, '', '/');
+        });
+
+        it('should redact the URL of the application context and initial view', () => {
+            window.history.replaceState({}, '', '/callback?code=secret&tab=1');
+            const viewAttrsFn = jest.fn().mockReturnValue({});
+
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                viewAttributes: viewAttrsFn,
+                redactUrl,
+            });
+
+            expect(mockConnection.setApplicationContext.mock.calls[0][2]).toBe('http://localhost/callback?tab=1');
+            expect(mockConnection.startView.mock.calls[0][0]).toBe('http://localhost/callback?tab=1');
+            expect(viewAttrsFn).toHaveBeenCalledWith('http://localhost/callback?tab=1');
+        });
+
+        it('should redact the URL on navigation', () => {
+            const sdk = new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+                redactUrl,
+            });
+
+            history.pushState({}, '', '/callback?code=secret');
+
+            expect(mockConnection.startView).toHaveBeenLastCalledWith('http://localhost/callback');
+            sdk.shutdown();
+        });
+
+        it('should send the URL as it is without redactUrl', () => {
+            window.history.replaceState({}, '', '/callback?code=secret');
+
+            new ComprehendSDK({
+                organization: 'test-org',
+                token: 'test-token',
+                serviceName: 'my-app',
+            });
+
+            expect(mockConnection.startView).toHaveBeenCalledWith('http://localhost/callback?code=secret');
+        });
+    });
+
     describe('page visibility', () => {
         it('should end view when page becomes hidden', () => {
             new ComprehendSDK({
