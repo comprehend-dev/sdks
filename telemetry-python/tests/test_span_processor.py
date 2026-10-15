@@ -3,12 +3,15 @@
 from unittest.mock import Mock, patch
 from typing import Dict, Any, Optional
 
+import pytest
+
 from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.sdk.trace import ReadableSpan
 
 from comprehend_telemetry.span_processor import (
     ComprehendDevSpanProcessor,
     match_span_rule,
+    without_password,
 )
 from comprehend_telemetry.wire_protocol import (
     NewObservedServiceMessage,
@@ -295,6 +298,21 @@ class TestComprehendDevSpanProcessor:
         dbq_msgs = self._msgs_of_type('db-query')
         assert len(dbq_msgs) == 0
 
+    def test_database_connection_password_is_masked(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            attributes={
+                'db.system': 'postgresql',
+                'db.connection_string': 'host=db user=app password=s3cret dbname=orders',
+            }
+        )
+        processor.on_end(span)
+
+        conn_msgs = self._msgs_of_type('new-interaction', 'db-connection')
+        assert len(conn_msgs) == 1
+        assert 'password=****' in conn_msgs[0].connection
+        assert 's3cret' not in conn_msgs[0].connection
+
     def test_error_info_from_exception_events(self):
         processor = self._create_processor()
 
@@ -435,3 +453,22 @@ class TestMatchSpanRule:
             SpanMatcherRule(kind='type', value='client'),
         ])
         assert match_span_rule(span, rule) is True
+
+
+@pytest.mark.parametrize('connection,expected', [
+    ('postgres://app:s3cret@db.internal:5432/orders', 'postgres://app:****@db.internal:5432/orders'),
+    ('mongodb+srv://app:p%40ss@cluster0.example.net/db', 'mongodb+srv://app:****@cluster0.example.net/db'),
+    ('jdbc:postgresql://db/orders?user=app&password=s3cret&ssl=true', 'jdbc:postgresql://db/orders?user=app&password=****&ssl=true'),
+    ('host=db user=app password=s3cret dbname=orders', 'host=db user=app password=**** dbname=orders'),
+    ("host=db password='with space' dbname=orders", 'host=db password=**** dbname=orders'),
+    ('Server=db;Database=orders;User Id=app;Password=s3cret;', 'Server=db;Database=orders;User Id=app;Password=****;'),
+    ('Driver={X};Server=db;Uid=app;Pwd=s3cret', 'Driver={X};Server=db;Uid=app;Pwd=****'),
+    ('postgres://app:p@ss/w#rd@db.internal/orders', 'postgres://app:****@db.internal/orders'),
+    ('Driver={X};Server=db;Uid=app;Pwd={s3c;ret};', 'Driver={X};Server=db;Uid=app;Pwd=****;'),
+    ('postgres://app@db.internal/orders', 'postgres://app@db.internal/orders'),
+    ('postgres://db.internal/orders', 'postgres://db.internal/orders'),
+    ('host=db user=app dbname=orders', 'host=db user=app dbname=orders'),
+    ('db.internal:5432', 'db.internal:5432'),
+])
+def test_without_password(connection, expected):
+    assert without_password(connection) == expected

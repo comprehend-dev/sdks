@@ -1,6 +1,7 @@
 """ComprehendDev span processor for OpenTelemetry Python SDK (V2)."""
 
 import hashlib
+import re
 from typing import Dict, List, Optional, Callable, Union, Set
 from urllib.parse import urlparse
 from dataclasses import dataclass
@@ -84,6 +85,22 @@ SQL_DB_SYSTEMS: Set[str] = {
 
 def hash_id_string(id_string: str) -> str:
     return hashlib.sha256(id_string.encode('utf-8')).hexdigest()
+
+
+PASSWORD_MASK = '****'
+
+
+def without_password(connection: str) -> str:
+    """Mask the password in a database connection string. Drivers report the string as it was
+    configured, password included. Keep in step with withoutPassword on the server."""
+    # scheme://user:password@host, up to the last @: a password typed in without
+    # percent-encoding can hold @, / or #, and masking too much beats leaking the rest
+    connection = re.sub(r'^([a-z][a-z0-9+.-]*://[^:@/?#]*):.*@', rf'\g<1>:{PASSWORD_MASK}@',
+                        connection, count=1, flags=re.IGNORECASE)
+    # password=... in libpq/ADO.NET/ODBC pairs or in a URL's query string; ODBC braces a
+    # value that holds a ;
+    return re.sub(r'\b(password|passwd|pwd)(\s*=\s*)(\'[^\']*\'|"[^"]*"|\{[^}]*\}|[^;&\s]*)',
+                  rf'\g<1>\g<2>{PASSWORD_MASK}', connection, flags=re.IGNORECASE)
 
 
 def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
@@ -554,7 +571,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         raw_connection = str(attrs['db.connection_string']) if attrs.get('db.connection_string') else None
         if raw_connection:
-            parsed = parse_database_connection_string(raw_connection)
+            parsed = parse_database_connection_string(without_password(raw_connection))
         else:
             host_attr = attrs.get('server.address') or attrs.get('net.peer.name') or attrs.get('net.peer.ip')
             port_attr = attrs.get('server.port') or attrs.get('net.peer.port')
