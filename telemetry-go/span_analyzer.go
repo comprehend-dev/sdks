@@ -165,7 +165,7 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	rawConnection := getStringAttribute(attrs, "db.connection_string")
 	var parsed *databaseConnectionInfo
 	if rawConnection != "" {
-		parsed = parseDatabaseConnectionString(rawConnection)
+		parsed = parseDatabaseConnectionString(WithoutPassword(rawConnection))
 	} else {
 		parsed = &databaseConnectionInfo{
 			scrubbed: "",

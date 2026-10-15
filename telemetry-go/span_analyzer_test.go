@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -223,6 +224,22 @@ func TestExtractDatabaseInfo_PostgreSQL(t *testing.T) {
 	}
 	if info.Statement != "SELECT * FROM users" {
 		t.Errorf("Statement: got %q", info.Statement)
+	}
+}
+
+func TestExtractDatabaseInfo_MasksPassword(t *testing.T) {
+	res := testResource("svc", "", "")
+	tp, cap := newTestTP(res)
+	s := makeSpan(tp, cap, "SELECT", trace.SpanKindClient,
+		attribute.String("db.system", "postgresql"),
+		attribute.String("db.connection_string", "jdbc:postgresql://db/orders?user=app&password=s3cret&ssl=true"),
+	)
+	info := ExtractDatabaseInfo(s)
+	if info == nil {
+		t.Fatal("expected non-nil DatabaseInfo")
+	}
+	if !strings.Contains(info.Connection, "password=****") || strings.Contains(info.Connection, "s3cret") {
+		t.Errorf("Connection: got %q, want the password masked", info.Connection)
 	}
 }
 

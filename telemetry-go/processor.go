@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -565,6 +566,24 @@ type databaseConnectionInfo struct {
 	host     string
 	port     string
 	name     string
+}
+
+const passwordMask = "****"
+
+var (
+	// scheme://user:password@host, up to the last @: a password typed in without
+	// percent-encoding can hold @, / or #, and masking too much beats leaking the rest
+	urlPasswordPattern = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*://[^:@/?#]*):.*@`)
+	// password=... in libpq/ADO.NET/ODBC pairs or in a URL's query string; ODBC braces a
+	// value that holds a ;
+	pairPasswordPattern = regexp.MustCompile(`(?i)\b(password|passwd|pwd)(\s*=\s*)('[^']*'|"[^"]*"|\{[^}]*\}|[^;&\s]*)`)
+)
+
+// WithoutPassword masks the password in a database connection string. Drivers report the
+// string as it was configured, password included. Keep in step with withoutPassword on the server.
+func WithoutPassword(connection string) string {
+	connection = urlPasswordPattern.ReplaceAllString(connection, "${1}:"+passwordMask+"@")
+	return pairPasswordPattern.ReplaceAllString(connection, "${1}${2}"+passwordMask)
 }
 
 func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {

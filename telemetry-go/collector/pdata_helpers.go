@@ -80,7 +80,7 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 	var host, port, name, connection, user string
 
 	if rawConnection != "" {
-		parsed := parseDatabaseConnectionString(rawConnection)
+		parsed := parseDatabaseConnectionString(telemetry.WithoutPassword(rawConnection))
 		host = parsed.host
 		port = parsed.port
 		name = parsed.name

@@ -141,3 +141,32 @@ func TestParseDatabaseConnectionString(t *testing.T) {
 		})
 	}
 }
+
+func TestWithoutPassword(t *testing.T) {
+	tests := []struct {
+		connection string
+		want       string
+	}{
+		{"postgres://app:s3cret@db.internal:5432/orders", "postgres://app:****@db.internal:5432/orders"},
+		{"mongodb+srv://app:p%40ss@cluster0.example.net/db", "mongodb+srv://app:****@cluster0.example.net/db"},
+		{"jdbc:postgresql://db/orders?user=app&password=s3cret&ssl=true", "jdbc:postgresql://db/orders?user=app&password=****&ssl=true"},
+		{"host=db user=app password=s3cret dbname=orders", "host=db user=app password=**** dbname=orders"},
+		{"host=db password='with space' dbname=orders", "host=db password=**** dbname=orders"},
+		{"Server=db;Database=orders;User Id=app;Password=s3cret;", "Server=db;Database=orders;User Id=app;Password=****;"},
+		{"Driver={X};Server=db;Uid=app;Pwd=s3cret", "Driver={X};Server=db;Uid=app;Pwd=****"},
+		{"postgres://app:p@ss/w#rd@db.internal/orders", "postgres://app:****@db.internal/orders"},
+		{"Driver={X};Server=db;Uid=app;Pwd={s3c;ret};", "Driver={X};Server=db;Uid=app;Pwd=****;"},
+		{"postgres://app@db.internal/orders", "postgres://app@db.internal/orders"},
+		{"postgres://db.internal/orders", "postgres://db.internal/orders"},
+		{"host=db user=app dbname=orders", "host=db user=app dbname=orders"},
+		{"db.internal:5432", "db.internal:5432"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.connection, func(t *testing.T) {
+			if got := WithoutPassword(tt.connection); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
