@@ -1,6 +1,6 @@
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { ReadableSpan } from '@opentelemetry/sdk-trace-base';
-import { ComprehendDevSpanProcessor, matchSpanRule } from './ComprehendDevSpanProcessor';
+import { ComprehendDevSpanProcessor, matchSpanRule, withoutPassword } from './ComprehendDevSpanProcessor';
 import { WebSocketConnection } from './WebSocketConnection';
 import {
     NewObservedServiceMessage,
@@ -490,6 +490,21 @@ describe('ComprehendDevSpanProcessor', () => {
 
             const dbQueryMsg = sentMessages.find(m => m.event === 'db-query') as DatabaseQueryMessage;
             expect(dbQueryMsg.query).toBe('SELECT 1');
+        });
+
+        it('masks the password in the connection string before sending it', () => {
+            const span = createMockSpan({
+                attributes: {
+                    'db.system': 'postgresql',
+                    'db.connection_string': 'jdbc:postgresql://db/orders?user=app&password=s3cret&ssl=true',
+                }
+            });
+
+            processor.onEnd(span);
+
+            const connectionMessage = sentMessages.find(m => m.type === 'db-connection');
+            expect(connectionMessage.connection).toContain('password=****');
+            expect(JSON.stringify(sentMessages)).not.toContain('s3cret');
         });
     });
 
@@ -1213,5 +1228,25 @@ describe('matchSpanRule', () => {
         };
         expect(matchSpanRule(createSpan(SpanKind.SERVER, { 'rpc.system': 'grpc' }), rule)).toBe(true);
         expect(matchSpanRule(createSpan(SpanKind.INTERNAL, { 'rpc.system': 'grpc' }), rule)).toBe(false);
+    });
+});
+
+describe('withoutPassword', () => {
+    it.each([
+        ['postgres://app:s3cret@db.internal:5432/orders', 'postgres://app:****@db.internal:5432/orders'],
+        ['mongodb+srv://app:p%40ss@cluster0.example.net/db', 'mongodb+srv://app:****@cluster0.example.net/db'],
+        ['jdbc:postgresql://db/orders?user=app&password=s3cret&ssl=true', 'jdbc:postgresql://db/orders?user=app&password=****&ssl=true'],
+        ['host=db user=app password=s3cret dbname=orders', 'host=db user=app password=**** dbname=orders'],
+        ["host=db password='with space' dbname=orders", 'host=db password=**** dbname=orders'],
+        ['Server=db;Database=orders;User Id=app;Password=s3cret;', 'Server=db;Database=orders;User Id=app;Password=****;'],
+        ['Driver={X};Server=db;Uid=app;Pwd=s3cret', 'Driver={X};Server=db;Uid=app;Pwd=****'],
+        ['postgres://app:p@ss/w#rd@db.internal/orders', 'postgres://app:****@db.internal/orders'],
+        ['Driver={X};Server=db;Uid=app;Pwd={s3c;ret};', 'Driver={X};Server=db;Uid=app;Pwd=****;'],
+        ['postgres://app@db.internal/orders', 'postgres://app@db.internal/orders'],
+        ['postgres://db.internal/orders', 'postgres://db.internal/orders'],
+        ['host=db user=app dbname=orders', 'host=db user=app dbname=orders'],
+        ['db.internal:5432', 'db.internal:5432'],
+    ])('%s', (connection, expected) => {
+        expect(withoutPassword(connection)).toBe(expected);
     });
 });

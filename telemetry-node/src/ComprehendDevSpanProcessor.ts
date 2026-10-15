@@ -541,7 +541,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         const system = (attrs['db.system.name'] ?? attrs['db.system']) as string;
         const rawConnection = attrs['db.connection_string'] as string | undefined;
         const parsed = rawConnection
-            ? parseDatabaseConnectionStringRaw(rawConnection)
+            ? parseDatabaseConnectionStringRaw(withoutPassword(rawConnection))
             : {
                 scrubbed: '',
                 user: undefined,
@@ -808,6 +808,20 @@ function flattenResourceAttributes(attrs: Record<string, any>): Record<string, A
     }
     flatten(attrs, '');
     return result;
+}
+
+const PASSWORD_MASK = '****';
+
+/** Mask the password in a database connection string. Drivers report the string as it was
+ * configured, password included. Keep in step with withoutPassword on the server. */
+export function withoutPassword(connection: string): string {
+    return connection
+        // scheme://user:password@host, up to the last @: a password typed in without
+        // percent-encoding can hold @, / or #, and masking too much beats leaking the rest
+        .replace(/^([a-z][a-z0-9+.-]*:\/\/[^:@/?#]*):.*@/i, `$1:${PASSWORD_MASK}@`)
+        // password=... in libpq/ADO.NET/ODBC pairs or in a URL's query string; ODBC braces a
+        // value that holds a ;
+        .replace(/\b(password|passwd|pwd)(\s*=\s*)('[^']*'|"[^"]*"|\{[^}]*\}|[^;&\s]*)/gi, `$1$2${PASSWORD_MASK}`);
 }
 
 /** Try to extract data from the database connection string. Many are URL-based; falls back to
