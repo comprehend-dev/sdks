@@ -569,7 +569,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 hash,
                 system,
                 ...(parsed.name ? { name: parsed.name } : {}),
-                ...(parsed.scrubbed ? { connection: parsed.scrubbed } : {}),
                 ...(parsed.host ? { host: parsed.host } : {}),
                 ...(parsed.port ? { port: parseInt(parsed.port) } : {}),
                 ...(parsed.user ? { user: parsed.user } : {})
@@ -592,7 +591,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 hash: connectionInteraction.hash,
                 from: currentService.hash,
                 to: observedDatabase.hash,
-                ...(connectionInteraction.connection ? { connection: connectionInteraction.connection } : {}),
                 ...(connectionInteraction.user ? { user: connectionInteraction.user } : {})
             };
             this.ingestMessage(message);

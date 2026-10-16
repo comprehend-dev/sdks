@@ -146,7 +146,7 @@ class TestMessageTypes:
     def test_database_connection_interaction(self):
         msg = NewObservedDatabaseConnectionMessage(
             hash="conn-hash", from_="service-hash", to="db-hash",
-            connection="connection-1", user="dbuser"
+            user="dbuser"
         )
         assert msg.event == "new-interaction"
         assert msg.type == "db-connection"

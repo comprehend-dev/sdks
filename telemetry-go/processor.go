@@ -412,9 +412,6 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 			From:  currentService.hash,
 			To:    observedDB.hash,
 		}
-		if dbInfo.Connection != "" {
-			msg.Connection = &dbInfo.Connection
-		}
 		if dbInfo.User != "" {
 			msg.User = &dbInfo.User
 		}

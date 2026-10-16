@@ -131,7 +131,6 @@ export interface NewObservedHttpRequestMessage extends NewObservedInteractionMes
 
 export interface NewObservedDatabaseConnectionMessage extends NewObservedInteractionMessage {
     type: "db-connection";
-    connection?: string;
     user?: string;
 }
 

@@ -628,8 +628,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 from_=current_service.hash,
                 to=observed_database.hash
             )
-            if parsed['scrubbed']:
-                message.connection = parsed['scrubbed']
             if parsed['user']:
                 message.user = parsed['user']
 
