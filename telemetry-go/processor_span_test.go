@@ -2,6 +2,8 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -306,6 +308,35 @@ func TestProcessorDatabase_SQL_NoStatement_NoQueryMessage(t *testing.T) {
 
 	if countDbQueries(env.conn) != 0 {
 		t.Error("expected no DatabaseQueryMessage when db.statement is absent")
+	}
+}
+
+func TestProcessorDatabase_ConnectionStringNotSent(t *testing.T) {
+	env := newTestEnv("svc", "", "")
+	defer env.close()
+
+	makeSpan(env.tp, env.cap, "query", trace.SpanKindClient,
+		attribute.String("db.system", "postgresql"),
+		attribute.String("db.connection_string", "postgresql://app:s3cret@db.internal:5432/orders"),
+	)
+	drainMessages()
+
+	dbHash := hashIDString("database:postgresql:db.internal:5432:orders")
+	if getObservedEntity(env.conn, dbHash) == nil {
+		t.Error("expected the database to be taken from the connection string")
+	}
+
+	env.conn.mu.RLock()
+	sent, err := json.Marshal(env.conn.unacknowledgedObserved)
+	env.conn.mu.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sent), `"user":"app"`) {
+		t.Errorf("expected the user to be sent, got %s", sent)
+	}
+	if strings.Contains(string(sent), "s3cret") || strings.Contains(string(sent), `"connection"`) {
+		t.Errorf("expected no connection string to be sent, got %s", sent)
 	}
 }
 

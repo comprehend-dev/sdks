@@ -49,7 +49,6 @@ class ObservedHTTPRoute:
 @dataclass
 class ObservedDatabase:
     system: str
-    connection: Optional[str]
     host: Optional[str]
     port: Optional[int]
     name: Optional[str]
@@ -72,7 +71,6 @@ class ObservedHttpRequest:
 @dataclass
 class ObservedDatabaseConnection:
     hash: str
-    connection: Optional[str]
     user: Optional[str]
 
 
@@ -87,7 +85,7 @@ def hash_id_string(id_string: str) -> str:
 
 
 def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
-    """Parse database connection string and scrub sensitive info."""
+    """Extract the database user, host, port and name from a connection string."""
     try:
         parsed = urlparse(conn)
         if parsed.scheme:
@@ -96,16 +94,7 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
             port = str(parsed.port) if parsed.port else None
             db_name = parsed.path.lstrip('/') if parsed.path else None
 
-            scrubbed_url = f"{parsed.scheme}://{host}"
-            if port:
-                scrubbed_url += f":{port}"
-            if db_name:
-                scrubbed_url += f"/{db_name}"
-            if parsed.query:
-                scrubbed_url += f"?{parsed.query}"
-
             return {
-                'scrubbed': scrubbed_url,
                 'user': user,
                 'host': host,
                 'port': port,
@@ -126,14 +115,7 @@ def parse_database_connection_string(conn: str) -> Dict[str, Optional[str]]:
     port = kv.get('port')
     name = kv.get('database') or kv.get('initial catalog')
 
-    scrubbed_parts = []
-    for k, v in kv.items():
-        if k not in ['user id', 'uid', 'password', 'pwd']:
-            scrubbed_parts.append(f"{k}={v}")
-    scrubbed = ';'.join(scrubbed_parts)
-
     return {
-        'scrubbed': scrubbed,
         'user': user,
         'host': host,
         'port': port,
@@ -561,7 +543,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             name_attr = attrs.get('db.namespace') or attrs.get('db.name')
 
             parsed = {
-                'scrubbed': '',
                 'user': None,
                 'host': str(host_attr) if host_attr else None,
                 'port': str(port_attr) if port_attr else None,
@@ -582,8 +563,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 host=parsed['host'],
                 port=int(parsed['port']) if parsed['port'] else None,
                 name=parsed['name'],
-                hash=db_hash,
-                connection=parsed['scrubbed']
+                hash=db_hash
             )
             self.observed_databases.append(observed_database)
 
@@ -607,16 +587,14 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         connection_interaction = None
         for conn in db_connections:
-            if (conn.connection == parsed['scrubbed'] and
-                conn.user == parsed['user']):
+            if conn.user == parsed['user']:
                 connection_interaction = conn
                 break
 
         if not connection_interaction:
-            conn_hash = hash_id_string(f"db-connection:{current_service.hash}:{observed_database.hash}:{parsed['scrubbed'] or ''}:{parsed['user'] or ''}")
+            conn_hash = hash_id_string(f"db-connection:{current_service.hash}:{observed_database.hash}:{parsed['user'] or ''}")
             connection_interaction = ObservedDatabaseConnection(
                 hash=conn_hash,
-                connection=parsed['scrubbed'],
                 user=parsed['user']
             )
             db_connections.append(connection_interaction)
@@ -628,8 +606,6 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 from_=current_service.hash,
                 to=observed_database.hash
             )
-            if parsed['scrubbed']:
-                message.connection = parsed['scrubbed']
             if parsed['user']:
                 message.user = parsed['user']
 

@@ -140,7 +140,6 @@ class NewObservedDatabaseConnectionMessage:
     hash: str = ""
     from_: str = ""
     to: str = ""
-    connection: Optional[str] = None
     user: Optional[str] = None
 
 

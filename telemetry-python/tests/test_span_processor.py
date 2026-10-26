@@ -281,6 +281,27 @@ class TestComprehendDevSpanProcessor:
         assert dbq_msgs[0].spanId is not None
         assert dbq_msgs[0].returnedRows == 1
 
+    def test_database_connection_string_is_not_sent(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            attributes={
+                'db.system': 'postgresql',
+                'db.connection_string': 'postgresql://app:s3cret@db.internal:5432/orders',
+            }
+        )
+        processor.on_end(span)
+
+        db_msgs = self._msgs_of_type('new-entity', 'database')
+        assert len(db_msgs) == 1
+        assert db_msgs[0].host == 'db.internal'
+        assert db_msgs[0].port == 5432
+        assert db_msgs[0].name == 'orders'
+
+        conn_msgs = self._msgs_of_type('new-interaction', 'db-connection')
+        assert len(conn_msgs) == 1
+        assert conn_msgs[0].user == 'app'
+        assert all('s3cret' not in repr(m) for m in self.sent_messages)
+
     def test_database_no_query_for_non_sql(self):
         processor = self._create_processor()
         span = create_mock_span(

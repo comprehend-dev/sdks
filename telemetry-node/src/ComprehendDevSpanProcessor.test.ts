@@ -428,6 +428,27 @@ describe('ComprehendDevSpanProcessor', () => {
             });
         });
 
+        it('takes the database from the connection string but does not send the string', () => {
+            const span = createMockSpan({
+                attributes: {
+                    'db.system': 'postgresql',
+                    'db.connection_string': 'postgresql://app:s3cret@db.internal:5432/orders',
+                }
+            });
+
+            processor.onEnd(span);
+
+            const databaseMessage = sentMessages.find(m => m.type === 'database');
+            expect(databaseMessage).toMatchObject({ host: 'db.internal', port: 5432, name: 'orders' });
+            expect(databaseMessage).not.toHaveProperty('connection');
+            expect(databaseMessage).not.toHaveProperty('user');
+
+            const connectionMessage = sentMessages.find(m => m.type === 'db-connection');
+            expect(connectionMessage).toMatchObject({ user: 'app' });
+            expect(connectionMessage).not.toHaveProperty('connection');
+            expect(JSON.stringify(sentMessages)).not.toContain('s3cret');
+        });
+
         it('should not send db-query for non-SQL database systems', () => {
             const span = createMockSpan({
                 attributes: {

@@ -40,12 +40,11 @@ type observedHTTPRoute struct {
 }
 
 type observedDatabase struct {
-	system     string
-	connection string
-	host       string
-	port       int
-	name       string
-	hash       string
+	system string
+	host   string
+	port   int
+	name   string
+	hash   string
 }
 
 type observedHttpService struct {
@@ -60,9 +59,8 @@ type observedHttpRequest struct {
 }
 
 type observedDatabaseConnection struct {
-	hash       string
-	connection string
-	user       string
+	hash string
+	user string
 }
 
 type interactionSet struct {
@@ -560,12 +558,11 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 
 	if observedDB == nil {
 		newDB := observedDatabase{
-			system:     dbInfo.System,
-			host:       dbInfo.Host,
-			port:       dbInfo.Port,
-			name:       dbInfo.Name,
-			connection: dbInfo.Connection,
-			hash:       dbInfo.Hash,
+			system: dbInfo.System,
+			host:   dbInfo.Host,
+			port:   dbInfo.Port,
+			name:   dbInfo.Name,
+			hash:   dbInfo.Hash,
 		}
 		e.observedDatabases = append(e.observedDatabases, newDB)
 		observedDB = &e.observedDatabases[len(e.observedDatabases)-1]
@@ -593,18 +590,17 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 	interactions := e.getInteractions(currentService.hash, observedDB.hash)
 	var connectionInteraction *observedDatabaseConnection
 	for i := range interactions.dbConnections {
-		if interactions.dbConnections[i].connection == dbInfo.Connection && interactions.dbConnections[i].user == dbInfo.User {
+		if interactions.dbConnections[i].user == dbInfo.User {
 			connectionInteraction = &interactions.dbConnections[i]
 			break
 		}
 	}
 
 	if connectionInteraction == nil {
-		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s:%s", currentService.hash, observedDB.hash, dbInfo.Connection, dbInfo.User))
+		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s", currentService.hash, observedDB.hash, dbInfo.User))
 		newConn := observedDatabaseConnection{
-			hash:       connHash,
-			connection: dbInfo.Connection,
-			user:       dbInfo.User,
+			hash: connHash,
+			user: dbInfo.User,
 		}
 		interactions.dbConnections = append(interactions.dbConnections, newConn)
 		connectionInteraction = &interactions.dbConnections[len(interactions.dbConnections)-1]
@@ -615,9 +611,6 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 			Hash:  connHash,
 			From:  currentService.hash,
 			To:    observedDB.hash,
-		}
-		if dbInfo.Connection != "" {
-			msg.Connection = &dbInfo.Connection
 		}
 		if dbInfo.User != "" {
 			msg.User = &dbInfo.User

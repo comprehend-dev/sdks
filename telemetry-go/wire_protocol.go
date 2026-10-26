@@ -93,13 +93,12 @@ type NewObservedHttpRequestMessage struct {
 
 // NewObservedDatabaseConnectionMessage represents a discovered database connection
 type NewObservedDatabaseConnectionMessage struct {
-	Event      string  `json:"event"`
-	Type       string  `json:"type"`
-	Hash       string  `json:"hash"`
-	From       string  `json:"from"`
-	To         string  `json:"to"`
-	Connection *string `json:"connection,omitempty"`
-	User       *string `json:"user,omitempty"`
+	Event string  `json:"event"`
+	Type  string  `json:"type"`
+	Hash  string  `json:"hash"`
+	From  string  `json:"from"`
+	To    string  `json:"to"`
+	User  *string `json:"user,omitempty"`
 }
 
 // Observation messages
