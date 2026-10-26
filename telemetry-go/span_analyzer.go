@@ -35,14 +35,13 @@ type HTTPClientInfo struct {
 
 // DatabaseInfo contains information about a database operation
 type DatabaseInfo struct {
-	System     string
-	Host       string
-	Port       int
-	Name       string
-	Connection string
-	User       string
-	Statement  string
-	Hash       string
+	System    string
+	Host      string
+	Port      int
+	Name      string
+	User      string
+	Statement string
+	Hash      string
 }
 
 // ErrorInfo contains error information extracted from a span
@@ -168,11 +167,10 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 		parsed = parseDatabaseConnectionString(rawConnection)
 	} else {
 		parsed = &databaseConnectionInfo{
-			scrubbed: "",
-			user:     "",
-			host:     getStringAttribute(attrs, "server.address"),
-			port:     "",
-			name:     getStringAttribute(attrs, "db.namespace"),
+			user: "",
+			host: getStringAttribute(attrs, "server.address"),
+			port: "",
+			name: getStringAttribute(attrs, "db.namespace"),
 		}
 		if parsed.host == "" {
 			parsed.host = getStringAttribute(attrs, "net.peer.name")
@@ -201,14 +199,13 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	statement := getStringAttribute(attrs, "db.statement")
 
 	return &DatabaseInfo{
-		System:     system,
-		Host:       parsed.host,
-		Port:       portNum,
-		Name:       parsed.name,
-		Connection: parsed.scrubbed,
-		User:       parsed.user,
-		Statement:  statement,
-		Hash:       hash,
+		System:    system,
+		Host:      parsed.host,
+		Port:      portNum,
+		Name:      parsed.name,
+		User:      parsed.user,
+		Statement: statement,
+		Hash:      hash,
 	}
 }
 

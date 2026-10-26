@@ -39,12 +39,11 @@ type observedHTTPRoute struct {
 }
 
 type observedDatabase struct {
-	system     string
-	connection string
-	host       string
-	port       int
-	name       string
-	hash       string
+	system string
+	host   string
+	port   int
+	name   string
+	hash   string
 }
 
 type observedHttpService struct {
@@ -59,9 +58,8 @@ type observedHttpRequest struct {
 }
 
 type observedDatabaseConnection struct {
-	hash       string
-	connection string
-	user       string
+	hash string
+	user string
 }
 
 type interactionSet struct {
@@ -356,12 +354,11 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 
 	if observedDB == nil {
 		newDB := observedDatabase{
-			system:     dbInfo.System,
-			host:       dbInfo.Host,
-			port:       dbInfo.Port,
-			name:       dbInfo.Name,
-			connection: dbInfo.Connection,
-			hash:       dbInfo.Hash,
+			system: dbInfo.System,
+			host:   dbInfo.Host,
+			port:   dbInfo.Port,
+			name:   dbInfo.Name,
+			hash:   dbInfo.Hash,
 		}
 		p.observedDatabases = append(p.observedDatabases, newDB)
 		observedDB = &p.observedDatabases[len(p.observedDatabases)-1]
@@ -389,18 +386,17 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 	interactions := p.getInteractions(currentService.hash, observedDB.hash)
 	var connectionInteraction *observedDatabaseConnection
 	for i := range interactions.dbConnections {
-		if interactions.dbConnections[i].connection == dbInfo.Connection && interactions.dbConnections[i].user == dbInfo.User {
+		if interactions.dbConnections[i].user == dbInfo.User {
 			connectionInteraction = &interactions.dbConnections[i]
 			break
 		}
 	}
 
 	if connectionInteraction == nil {
-		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s:%s", currentService.hash, observedDB.hash, dbInfo.Connection, dbInfo.User))
+		connHash := hashIDString(fmt.Sprintf("db-connection:%s:%s:%s", currentService.hash, observedDB.hash, dbInfo.User))
 		newConn := observedDatabaseConnection{
-			hash:       connHash,
-			connection: dbInfo.Connection,
-			user:       dbInfo.User,
+			hash: connHash,
+			user: dbInfo.User,
 		}
 		interactions.dbConnections = append(interactions.dbConnections, newConn)
 		connectionInteraction = &interactions.dbConnections[len(interactions.dbConnections)-1]
@@ -557,30 +553,20 @@ func hashIDString(idString string) string {
 }
 
 type databaseConnectionInfo struct {
-	scrubbed string
-	user     string
-	host     string
-	port     string
-	name     string
+	user string
+	host string
+	port string
+	name string
 }
 
 func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 	// Try URL-style parsing first
 	if parsed, err := url.Parse(conn); err == nil && parsed.Scheme != "" {
-		user := parsed.User.Username()
-		host := parsed.Hostname()
-		port := parsed.Port()
-		dbName := strings.TrimPrefix(parsed.Path, "/")
-
-		parsed.User = nil
-		scrubbed := parsed.String()
-
 		return &databaseConnectionInfo{
-			scrubbed: scrubbed,
-			user:     user,
-			host:     host,
-			port:     port,
-			name:     dbName,
+			user: parsed.User.Username(),
+			host: parsed.Hostname(),
+			port: parsed.Port(),
+			name: strings.TrimPrefix(parsed.Path, "/"),
 		}
 	}
 
@@ -622,20 +608,11 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		name = n
 	}
 
-	scrubbedParts := []string{}
-	for key, value := range kv {
-		if key != "user id" && key != "uid" && key != "password" && key != "pwd" {
-			scrubbedParts = append(scrubbedParts, fmt.Sprintf("%s=%s", key, value))
-		}
-	}
-	scrubbed := strings.Join(scrubbedParts, ";")
-
 	return &databaseConnectionInfo{
-		scrubbed: scrubbed,
-		user:     user,
-		host:     host,
-		port:     port,
-		name:     name,
+		user: user,
+		host: host,
+		port: port,
+		name: name,
 	}
 }
 

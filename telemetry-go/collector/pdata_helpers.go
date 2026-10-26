@@ -77,14 +77,13 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 	}
 
 	rawConnection := getPdataStringAttribute(span.Attributes(), "db.connection_string")
-	var host, port, name, connection, user string
+	var host, port, name, user string
 
 	if rawConnection != "" {
 		parsed := parseDatabaseConnectionString(rawConnection)
 		host = parsed.host
 		port = parsed.port
 		name = parsed.name
-		connection = parsed.scrubbed
 		user = parsed.user
 	} else {
 		host = getPdataStringAttribute(span.Attributes(), "server.address")
@@ -116,14 +115,13 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 	statement := getPdataStringAttribute(span.Attributes(), "db.statement")
 
 	return &telemetry.DatabaseInfo{
-		System:     system,
-		Host:       host,
-		Port:       portNum,
-		Name:       name,
-		Connection: connection,
-		User:       user,
-		Statement:  statement,
-		Hash:       hash,
+		System:    system,
+		Host:      host,
+		Port:      portNum,
+		Name:      name,
+		User:      user,
+		Statement: statement,
+		Hash:      hash,
 	}
 }
 
@@ -352,29 +350,19 @@ func getPdataInt64Attribute(attrs pcommon.Map, key string) int64 {
 
 // parseDatabaseConnectionString parses a database connection string
 type databaseConnectionInfo struct {
-	scrubbed string
-	user     string
-	host     string
-	port     string
-	name     string
+	user string
+	host string
+	port string
+	name string
 }
 
 func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 	if parsed, err := url.Parse(conn); err == nil && parsed.Scheme != "" {
-		user := parsed.User.Username()
-		host := parsed.Hostname()
-		port := parsed.Port()
-		dbName := strings.TrimPrefix(parsed.Path, "/")
-
-		parsed.User = nil
-		scrubbed := parsed.String()
-
 		return &databaseConnectionInfo{
-			scrubbed: scrubbed,
-			user:     user,
-			host:     host,
-			port:     port,
-			name:     dbName,
+			user: parsed.User.Username(),
+			host: parsed.Hostname(),
+			port: parsed.Port(),
+			name: strings.TrimPrefix(parsed.Path, "/"),
 		}
 	}
 
@@ -415,20 +403,11 @@ func parseDatabaseConnectionString(conn string) *databaseConnectionInfo {
 		name = n
 	}
 
-	scrubbedParts := []string{}
-	for key, value := range kv {
-		if key != "user id" && key != "uid" && key != "password" && key != "pwd" {
-			scrubbedParts = append(scrubbedParts, key+"="+value)
-		}
-	}
-	scrubbed := strings.Join(scrubbedParts, ";")
-
 	return &databaseConnectionInfo{
-		scrubbed: scrubbed,
-		user:     user,
-		host:     host,
-		port:     port,
-		name:     name,
+		user: user,
+		host: host,
+		port: port,
+		name: name,
 	}
 }
 

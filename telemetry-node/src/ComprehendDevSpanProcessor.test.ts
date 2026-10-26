@@ -441,6 +441,7 @@ describe('ComprehendDevSpanProcessor', () => {
             const databaseMessage = sentMessages.find(m => m.type === 'database');
             expect(databaseMessage).toMatchObject({ host: 'db.internal', port: 5432, name: 'orders' });
             expect(databaseMessage).not.toHaveProperty('connection');
+            expect(databaseMessage).not.toHaveProperty('user');
 
             const connectionMessage = sentMessages.find(m => m.type === 'db-connection');
             expect(connectionMessage).toMatchObject({ user: 'app' });

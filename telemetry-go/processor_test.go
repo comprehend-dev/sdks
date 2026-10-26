@@ -133,11 +133,6 @@ func TestParseDatabaseConnectionString(t *testing.T) {
 			if result.name != tt.wantName {
 				t.Errorf("name: got %q, want %q", result.name, tt.wantName)
 			}
-
-			// Ensure scrubbed version doesn't contain password
-			if result.scrubbed == "" {
-				t.Error("Expected non-empty scrubbed connection string")
-			}
 		})
 	}
 }

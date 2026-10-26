@@ -47,7 +47,6 @@ interface ObservedHTTPRoute {
 
 interface ObservedDatabase {
     system: string;
-    connection?: string;
     host?: string;
     port?: number;
     name?: string;
@@ -67,7 +66,6 @@ interface ObservedHttpRequest {
 
 interface ObservedDatabaseConnection {
     hash: string;
-    connection?: string;
     user?: string;
 }
 
@@ -543,7 +541,6 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         const parsed = rawConnection
             ? parseDatabaseConnectionStringRaw(rawConnection)
             : {
-                scrubbed: '',
                 user: undefined,
                 host: (attrs['server.address'] ?? attrs['net.peer.name'] ?? attrs['net.peer.ip']) as string | undefined,
                 port: (attrs['server.port'] ?? attrs['net.peer.port'] as number | undefined)?.toString(),
@@ -570,18 +567,16 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 system,
                 ...(parsed.name ? { name: parsed.name } : {}),
                 ...(parsed.host ? { host: parsed.host } : {}),
-                ...(parsed.port ? { port: parseInt(parsed.port) } : {}),
-                ...(parsed.user ? { user: parsed.user } : {})
+                ...(parsed.port ? { port: parseInt(parsed.port) } : {})
             }
             this.ingestMessage(message);
         }
 
         const interactions = this.getInteractions(currentService.hash, observedDatabase.hash);
-        let connectionInteraction = interactions.dbConnections.find(c => c.connection === parsed.scrubbed && c.user === parsed.user);
+        let connectionInteraction = interactions.dbConnections.find(c => c.user === parsed.user);
         if (!connectionInteraction) {
             connectionInteraction = {
-                hash: hashIdString(`db-connection:${currentService.hash}:${observedDatabase.hash}:${parsed.scrubbed ?? ''}:${parsed.user ?? ''}`),
-                connection: parsed.scrubbed,
+                hash: hashIdString(`db-connection:${currentService.hash}:${observedDatabase.hash}:${parsed.user ?? ''}`),
                 user: parsed.user
             };
             interactions.dbConnections.push(connectionInteraction);
@@ -811,7 +806,6 @@ function flattenResourceAttributes(attrs: Record<string, any>): Record<string, A
 /** Try to extract data from the database connection string. Many are URL-based; falls back to
  * semicolon-separated key=value parsing for the rest (e.g. MSSQL style). */
 function parseDatabaseConnectionStringRaw(conn: string): {
-    scrubbed: string;
     user?: string;
     host?: string;
     port?: string;
@@ -823,10 +817,7 @@ function parseDatabaseConnectionStringRaw(conn: string): {
         const host = url.hostname || undefined;
         const port = url.port || undefined;
         const dbName = url.pathname?.replace(/^\//, '') || undefined;
-        url.username = '';
-        url.password = '';
         return {
-            scrubbed: url.toString(),
             user,
             host,
             port,
@@ -846,13 +837,7 @@ function parseDatabaseConnectionStringRaw(conn: string): {
         const port = kv['port'];
         const name = kv['database'] || kv['initial catalog'];
 
-        const scrubbed = Object.entries(kv)
-            .filter(([key]) => !['user id', 'uid', 'password', 'pwd'].includes(key))
-            .map(([k, v]) => `${k}=${v}`)
-            .join(';');
-
         return {
-            scrubbed,
             user,
             host,
             port,
