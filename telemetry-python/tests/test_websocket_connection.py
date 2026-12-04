@@ -8,6 +8,7 @@ from comprehend_telemetry.websocket_connection import (
     MAX_PENDING_OBSERVED,
     PendingMessages,
     WebSocketConnection,
+    reconnect_delay,
 )
 from comprehend_telemetry.wire_protocol import (
     serialize_message,
@@ -51,6 +52,21 @@ class TestPendingMessages:
         # A message bigger than the whole limit is not kept at all.
         assert pending.add('seq:4', '12345678901') == 3
         assert len(pending) == 0
+
+
+class TestReconnectDelay:
+    def test_doubles_up_to_a_minute_half_of_it_random(self):
+        assert reconnect_delay(0, 1006, lambda: 0) == 0.5
+        assert reconnect_delay(0, 1006, lambda: 1) == 1.0
+        assert reconnect_delay(3, 1011, lambda: 1) == 8.0
+        assert reconnect_delay(10, None, lambda: 1) == 60.0
+        assert reconnect_delay(1000, 1006, lambda: 1) == 60.0
+
+    def test_waits_minutes_when_the_key_or_init_is_refused(self):
+        assert reconnect_delay(0, 1008, lambda: 1) == 60.0
+        assert reconnect_delay(1, 1002, lambda: 1) == 120.0
+        assert reconnect_delay(3, 1008, lambda: 1) == 480.0
+        assert reconnect_delay(10, 1008, lambda: 1) == 600.0
 
 
 class TestWebSocketConnection:
@@ -291,6 +307,30 @@ class TestWebSocketConnection:
             assert conn.authorized is False
             self.mock_timer_class.assert_called_once()
             self.mock_timer.start.assert_called_once()
+            conn.close()
+
+    def test_backs_off_and_starts_over_after_a_stable_connection(self):
+        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
+             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class), \
+             patch('comprehend_telemetry.websocket_connection.threading.Timer', self.mock_timer_class), \
+             patch('comprehend_telemetry.websocket_connection.random.random', return_value=1.0), \
+             patch('comprehend_telemetry.websocket_connection.time.monotonic') as monotonic:
+            monotonic.return_value = 1000.0
+            conn = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+            on_close = self.mock_socket_class.call_args[1]['on_close']
+            on_message = self.mock_socket_class.call_args[1]['on_message']
+
+            for _ in range(3):
+                on_close(self.mock_socket, 1006, '')
+            on_close(self.mock_socket, 1008, 'Authorization failed')
+            delays = [c[0][0] for c in self.mock_timer_class.call_args_list]
+            assert delays == [1.0, 2.0, 4.0, 480.0]
+
+            # Authorized for longer than a blip: the next close is a first attempt again.
+            on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
+            monotonic.return_value = 1031.0
+            on_close(self.mock_socket, 1006, '')
+            assert self.mock_timer_class.call_args[0][0] == 1.0
             conn.close()
 
     def test_no_reconnect_after_explicit_close(self):

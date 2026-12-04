@@ -30,6 +30,24 @@ function isPowerOfTen(n: number): boolean {
     return Number.isInteger(Math.log10(n));
 }
 
+// A close after this long on an authorized connection starts the backoff over.
+const STABLE_CONNECTION_MS = 30_000;
+
+/**
+ * How long to wait before reconnect attempt `attempt` (0 for the first): doubling up to a cap, and
+ * half of it random, so clients that lost the connection together do not all come back at once.
+ * A refused key or init waits much longer: retrying soon cannot change the answer. Still not
+ * longer than ten minutes, since a broken ingestion refuses too, and clients should be back soon
+ * after it is fixed.
+ */
+export function reconnectDelay(attempt: number, closeCode: number | undefined, random: () => number = Math.random): number {
+    const refused = closeCode === 1008 || closeCode === 1002;
+    const base = refused ? 60_000 : 1_000;
+    const cap = refused ? 10 * 60_000 : 60_000;
+    const delay = Math.min(cap, base * 2 ** Math.min(attempt, 20));
+    return delay / 2 + random() * delay / 2;
+}
+
 export class WebSocketConnection {
     private readonly organization: string;
     private readonly token: string;
@@ -46,7 +64,8 @@ export class WebSocketConnection {
     private droppedMessages = 0;
 
     private ws: WebSocket | null = null;
-    private reconnectDelay = 1000;
+    private reconnectAttempt = 0;
+    private authorizedAt: number | null = null;
     private shouldReconnect = true;
     private authorized = false;
 
@@ -124,7 +143,7 @@ export class WebSocketConnection {
             this.ws.onerror = () => this.onError();
         } catch (error) {
             this.log(`Failed to connect: ${error}`);
-            this.scheduleReconnect();
+            this.scheduleReconnect(undefined);
         }
     }
 
@@ -145,6 +164,7 @@ export class WebSocketConnection {
 
             if (msg.type === 'ack-authorized') {
                 this.authorized = true;
+                this.authorizedAt = Date.now();
                 this.log('Authorization acknowledged by server.');
 
                 if (this.onAuthorized) {
@@ -180,8 +200,12 @@ export class WebSocketConnection {
     private onClose(code: number, reason: string): void {
         this.log(`WebSocket disconnected. Code: ${code}, Reason: ${reason}`);
         this.authorized = false;
+        if (this.authorizedAt !== null && Date.now() - this.authorizedAt >= STABLE_CONNECTION_MS) {
+            this.reconnectAttempt = 0;
+        }
+        this.authorizedAt = null;
         if (this.shouldReconnect) {
-            this.scheduleReconnect();
+            this.scheduleReconnect(code);
         }
     }
 
@@ -189,9 +213,9 @@ export class WebSocketConnection {
         this.log('WebSocket encountered an error.');
     }
 
-    private scheduleReconnect(): void {
-        const delay = this.reconnectDelay;
-        this.log(`Reconnecting in ${delay}ms...`);
+    private scheduleReconnect(closeCode: number | undefined): void {
+        const delay = reconnectDelay(this.reconnectAttempt++, closeCode);
+        this.log(`Reconnecting in ${Math.round(delay)}ms...`);
         setTimeout(() => this.connect(), delay);
     }
 

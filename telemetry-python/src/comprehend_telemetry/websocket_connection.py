@@ -3,7 +3,9 @@
 import json
 import math
 import os
+import random
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from typing import Dict, Optional, Callable, List, Any
@@ -31,6 +33,22 @@ MAX_PENDING_SIZE = 16 * 1024 * 1024
 # bound only guards against something absurd.
 MAX_PENDING_OBSERVED = 10_000
 MAX_PENDING_OBSERVED_SIZE = 4 * 1024 * 1024
+
+# A close after this long on an authorized connection starts the backoff over.
+STABLE_CONNECTION_SECONDS = 30.0
+
+
+def reconnect_delay(attempt: int, close_code: Optional[int], rand: Optional[Callable[[], float]] = None) -> float:
+    """Seconds to wait before reconnect attempt `attempt` (0 for the first): doubling up to a cap,
+    and half of it random, so hosts that lost the connection together do not all come back at once.
+    A refused key or init waits much longer: retrying soon cannot change the answer. Still not
+    longer than ten minutes, since a broken ingestion refuses too, and hosts should be back soon
+    after it is fixed."""
+    refused = close_code in (1008, 1002)
+    base = 60.0 if refused else 1.0
+    cap = 10 * 60.0 if refused else 60.0
+    delay = min(cap, base * 2 ** min(attempt, 20))
+    return delay / 2 + (rand or random.random)() * delay / 2
 
 
 class PendingMessages:
@@ -105,7 +123,8 @@ class WebSocketConnection:
         self._dropped_messages = 0
 
         self.socket: Optional[websocket.WebSocketApp] = None
-        self.reconnect_delay = 1.0
+        self._reconnect_attempt = 0
+        self._authorized_at: Optional[float] = None
         self.should_reconnect = True
         self.authorized = False
         self._connection_thread: Optional[threading.Thread] = None
@@ -170,6 +189,7 @@ class WebSocketConnection:
 
             if msg_type == "ack-authorized":
                 self.authorized = True
+                self._authorized_at = time.monotonic()
                 self._log("Authorization acknowledged by server.")
 
                 if self._on_authorized:
@@ -210,9 +230,15 @@ class WebSocketConnection:
         reason = close_msg or ""
         self._log(f"WebSocket disconnected. Code: {code}, Reason: {reason}")
         self.authorized = False
+        if self._authorized_at is not None and time.monotonic() - self._authorized_at >= STABLE_CONNECTION_SECONDS:
+            self._reconnect_attempt = 0
+        self._authorized_at = None
 
         if self.should_reconnect:
-            self._reconnect_timer = threading.Timer(self.reconnect_delay, self._connect)
+            delay = reconnect_delay(self._reconnect_attempt, close_status_code)
+            self._reconnect_attempt += 1
+            self._log(f"Reconnecting in {delay:.1f} s.")
+            self._reconnect_timer = threading.Timer(delay, self._connect)
             self._reconnect_timer.start()
 
     def _on_error(self, ws: websocket.WebSocketApp, error: Exception) -> None:
@@ -247,7 +273,6 @@ class WebSocketConnection:
         self._send_raw(context_msg)
 
     def set_process_context(self, service_entity_hash: str, resources: Dict[str, AttributeType]) -> None:
-        import time
         self._process_context = {
             'serviceEntityHash': service_entity_hash,
             'resources': resources,

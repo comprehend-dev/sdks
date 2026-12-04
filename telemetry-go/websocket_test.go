@@ -84,6 +84,31 @@ func TestPendingMessagesDropsTheOldestBeyondTheLimits(t *testing.T) {
 	}
 }
 
+func TestReconnectDelay(t *testing.T) {
+	one := func() float64 { return 1 }
+	cases := []struct {
+		attempt, code int
+		want          time.Duration
+	}{
+		{0, 1006, time.Second},
+		{3, 1011, 8 * time.Second},
+		{10, 0, time.Minute},
+		{1000, 1006, time.Minute},
+		{0, 1008, time.Minute},
+		{1, 1002, 2 * time.Minute},
+		{3, 1008, 8 * time.Minute},
+		{10, 1008, 10 * time.Minute},
+	}
+	for _, c := range cases {
+		if got := reconnectDelay(c.attempt, c.code, one); got != c.want {
+			t.Errorf("reconnectDelay(%d, %d) = %v, want %v", c.attempt, c.code, got, c.want)
+		}
+	}
+	if got := reconnectDelay(0, 1006, func() float64 { return 0 }); got != 500*time.Millisecond {
+		t.Errorf("half of the delay should be random, got %v", got)
+	}
+}
+
 func TestQueueKeepsAtMostMaxPendingMessages(t *testing.T) {
 	wsc := newWebSocketConnection("test-org", "test-token", WebSocketConnectionOptions{})
 	for seq := 1; seq <= maxPendingMessages+3; seq++ {

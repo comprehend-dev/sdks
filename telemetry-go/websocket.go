@@ -3,8 +3,10 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
+	"math/rand"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,7 +17,6 @@ import (
 
 const (
 	ingestionEndpoint = "wss://ingestion.comprehend.dev"
-	reconnectDelay    = 1 * time.Second
 
 	maxPendingMessages = 2048
 	maxPendingBytes    = 16 * 1024 * 1024
@@ -25,7 +26,24 @@ const (
 	// out of; its bound only guards against something absurd.
 	maxPendingObserved      = 10_000
 	maxPendingObservedBytes = 4 * 1024 * 1024
+
+	// A close after this long on an authorized connection starts the backoff over.
+	stableConnection = 30 * time.Second
 )
+
+// reconnectDelay is how long to wait before reconnect attempt `attempt` (0 for the first):
+// doubling up to a cap, and half of it random, so hosts that lost the connection together do not
+// all come back at once. A refused key or init waits much longer: retrying soon cannot change the
+// answer. Still not longer than ten minutes, since a broken ingestion refuses too, and hosts should
+// be back soon after it is fixed.
+func reconnectDelay(attempt int, closeCode int, random func() float64) time.Duration {
+	base, maxDelay := time.Second, time.Minute
+	if closeCode == websocket.ClosePolicyViolation || closeCode == websocket.CloseProtocolError {
+		base, maxDelay = time.Minute, 10*time.Minute
+	}
+	delay := time.Duration(math.Min(float64(maxDelay), float64(base)*math.Pow(2, float64(min(attempt, 20)))))
+	return delay/2 + time.Duration(random()*float64(delay/2))
+}
 
 // contextStartRequest is queued through messageChan to trigger a context-start send.
 // Building the message at processing time (not at creation time) ensures we always
@@ -46,6 +64,7 @@ type WebSocketConnection struct {
 	mu              sync.RWMutex
 	conn            *websocket.Conn
 	authorized      bool
+	authorizedAt    time.Time
 	shouldReconnect bool
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -144,6 +163,7 @@ func (wsc *WebSocketConnection) log(msg string, args ...any) {
 }
 
 func (wsc *WebSocketConnection) connect() {
+	attempt := 0
 	for {
 		select {
 		case <-wsc.ctx.Done():
@@ -154,35 +174,48 @@ func (wsc *WebSocketConnection) connect() {
 		webSocketURL := ingestionEndpoint + "/" + wsc.organization + "/observations"
 		wsc.log("Attempting to connect", "url", webSocketURL)
 
+		closeCode := 0
 		conn, _, err := websocket.DefaultDialer.Dial(webSocketURL, nil)
 		if err != nil {
 			wsc.log("Failed to connect", "error", err)
-			time.Sleep(reconnectDelay)
-			continue
+		} else {
+			wsc.mu.Lock()
+			wsc.conn = conn
+			wsc.ingestionID = uuid.New().String() // New ID for each connection
+			wsc.mu.Unlock()
+
+			wsc.onOpen()
+			readErr := wsc.readMessages()
+			var closeErr *websocket.CloseError
+			if errors.As(readErr, &closeErr) {
+				closeCode = closeErr.Code
+			}
+
+			// Connection closed, cleanup
+			wsc.mu.Lock()
+			wsc.conn = nil
+			wsc.authorized = false
+			if !wsc.authorizedAt.IsZero() && time.Since(wsc.authorizedAt) >= stableConnection {
+				attempt = 0
+			}
+			wsc.authorizedAt = time.Time{}
+			shouldReconnect := wsc.shouldReconnect
+			wsc.mu.Unlock()
+
+			if !shouldReconnect {
+				wsc.log("Connection closed, not reconnecting")
+				return
+			}
 		}
 
-		wsc.mu.Lock()
-		wsc.conn = conn
-		wsc.ingestionID = uuid.New().String() // New ID for each connection
-		wsc.mu.Unlock()
-
-		wsc.onOpen()
-		wsc.readMessages()
-
-		// Connection closed, cleanup
-		wsc.mu.Lock()
-		wsc.conn = nil
-		wsc.authorized = false
-		shouldReconnect := wsc.shouldReconnect
-		wsc.mu.Unlock()
-
-		if !shouldReconnect {
-			wsc.log("Connection closed, not reconnecting")
+		delay := reconnectDelay(attempt, closeCode, rand.Float64)
+		attempt++
+		wsc.log("Reconnecting", "delay", delay, "closeCode", closeCode)
+		select {
+		case <-wsc.ctx.Done():
 			return
+		case <-time.After(delay):
 		}
-
-		wsc.log("Connection closed, reconnecting...")
-		time.Sleep(reconnectDelay)
 	}
 }
 
@@ -192,20 +225,20 @@ func (wsc *WebSocketConnection) onOpen() {
 	wsc.sendRaw(initMsg)
 }
 
-func (wsc *WebSocketConnection) readMessages() {
+func (wsc *WebSocketConnection) readMessages() error {
 	wsc.mu.RLock()
 	conn := wsc.conn
 	wsc.mu.RUnlock()
 
 	if conn == nil {
-		return
+		return nil
 	}
 
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			wsc.log("Error reading message", "error", err)
-			return
+			return err
 		}
 		wsc.onMessage(data)
 	}
@@ -235,6 +268,7 @@ func (wsc *WebSocketConnection) onMessage(data []byte) {
 
 		wsc.mu.Lock()
 		wsc.authorized = true
+		wsc.authorizedAt = time.Now()
 		wsc.mu.Unlock()
 
 		wsc.log("Authorization acknowledged by server.")

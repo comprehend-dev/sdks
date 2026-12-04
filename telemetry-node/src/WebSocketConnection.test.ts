@@ -1,4 +1,21 @@
-import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, reconnectDelay, WebSocketConnection } from './WebSocketConnection';
+
+describe('reconnectDelay', () => {
+    it('doubles up to a minute, half of it random', () => {
+        expect(reconnectDelay(0, 1006, () => 0)).toBe(500);
+        expect(reconnectDelay(0, 1006, () => 1)).toBe(1000);
+        expect(reconnectDelay(3, 1011, () => 1)).toBe(8000);
+        expect(reconnectDelay(10, 1006, () => 1)).toBe(60_000);
+        expect(reconnectDelay(1000, 1006, () => 1)).toBe(60_000);
+    });
+
+    it('starts at a minute and goes up to ten minutes when the key or init is refused', () => {
+        expect(reconnectDelay(0, 1008, () => 1)).toBe(60_000);
+        expect(reconnectDelay(1, 1002, () => 1)).toBe(120_000);
+        expect(reconnectDelay(3, 1008, () => 1)).toBe(8 * 60_000);
+        expect(reconnectDelay(10, 1008, () => 1)).toBe(10 * 60_000);
+    });
+});
 import {
     InitMessage,
     NewObservedServiceMessage,
@@ -466,6 +483,7 @@ describe('WebSocketConnection', () => {
 
         it('should reconnect automatically on close', () => {
             const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
 
             mockSocket._triggerClose(1000, 'Normal closure');
 
@@ -476,6 +494,39 @@ describe('WebSocketConnection', () => {
             expect(MockedWebSocket).toHaveBeenCalledTimes(2);
 
             setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
+        });
+
+        it('waits longer after each failed attempt, and starts over after a stable connection', () => {
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+            const delays = () => setTimeoutSpy.mock.calls.map(c => c[1]);
+
+            for (let i = 0; i < 3; i++) {
+                mockSocket._triggerClose(1006, '');
+                jest.advanceTimersByTime(10_000);
+                mockSocket._triggerOpen();
+            }
+            expect(delays()).toEqual([1000, 2000, 4000]);
+
+            // Authorized for longer than a blip: the next close is a first attempt again.
+            mockSocket._triggerMessage(authAck());
+            jest.advanceTimersByTime(31_000);
+            setTimeoutSpy.mockClear();
+            mockSocket._triggerClose(1006, '');
+            expect(delays()).toEqual([1000]);
+
+            setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
+        });
+
+        it('waits minutes after the key is refused', () => {
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+            mockSocket._triggerClose(1008, 'Authorization failed');
+            expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 60_000);
+            setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
         });
 
         it('should reset authorization state on close', () => {

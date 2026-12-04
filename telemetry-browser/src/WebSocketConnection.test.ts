@@ -1,4 +1,18 @@
-import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection, reconnectDelay } from './WebSocketConnection';
+
+describe('reconnectDelay', () => {
+    it('doubles up to a minute, half of it random', () => {
+        expect(reconnectDelay(0, 1006, () => 0)).toBe(500);
+        expect(reconnectDelay(3, 1011, () => 1)).toBe(8000);
+        expect(reconnectDelay(10, 1006, () => 1)).toBe(60_000);
+    });
+
+    it('starts at a minute and goes up to ten minutes when the key or init is refused', () => {
+        expect(reconnectDelay(0, 1008, () => 1)).toBe(60_000);
+        expect(reconnectDelay(3, 1002, () => 1)).toBe(8 * 60_000);
+        expect(reconnectDelay(10, 1008, () => 1)).toBe(10 * 60_000);
+    });
+});
 
 // Mock WebSocket
 class MockWebSocket {
@@ -205,6 +219,25 @@ describe('WebSocketConnection', () => {
         const seqs = ws.sent.map(s => JSON.parse(s).seq);
         expect(seqs.length).toBe(MAX_PENDING_MESSAGES);
         expect(seqs[0]).toBe(4);
+    });
+
+    it('waits longer after each failed attempt, and minutes after the key is refused', () => {
+        const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+
+        for (let i = 0; i < 3; i++) {
+            ((connection as any).ws as MockWebSocket).simulateClose(1006, '');
+            jest.advanceTimersByTime(10_000);
+        }
+        ((connection as any).ws as MockWebSocket).simulateClose(1008, 'Authorization failed');
+        const delays = logMessages.filter(m => m.startsWith('Reconnecting in'));
+        expect(delays).toEqual([
+            'Reconnecting in 1000ms...', 'Reconnecting in 2000ms...', 'Reconnecting in 4000ms...',
+            'Reconnecting in 480000ms...',
+        ]);
+        connection.close();
+        randomSpy.mockRestore();
     });
 
     it('should handle custom-metric-change', () => {
