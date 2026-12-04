@@ -26,6 +26,8 @@ INGESTION_ENDPOINT = os.environ.get(
     'COMPREHEND_INGESTION_ENDPOINT', 'wss://ingestion.comprehend.dev'
 )
 
+SDK_NAME = 'comprehend-telemetry'
+
 MAX_PENDING_MESSAGES = 2048
 MAX_PENDING_SIZE = 16 * 1024 * 1024
 # Entities and interactions are sent once per process, so one dropped here takes every observation
@@ -36,6 +38,14 @@ MAX_PENDING_OBSERVED_SIZE = 4 * 1024 * 1024
 
 # A close after this long on an authorized connection starts the backoff over.
 STABLE_CONNECTION_SECONDS = 30.0
+
+
+def _sdk_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version(SDK_NAME)
+    except Exception:
+        return 'unknown'
 
 
 def reconnect_delay(attempt: int, close_code: Optional[int], rand: Optional[Callable[[], float]] = None) -> float:
@@ -179,6 +189,7 @@ class WebSocketConnection:
             event="init",
             protocolVersion=2,
             token=self.token,
+            sdk={'name': SDK_NAME, 'version': _sdk_version()},
         )
         self._send_raw(init_message)
 

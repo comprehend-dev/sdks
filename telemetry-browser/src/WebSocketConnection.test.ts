@@ -1,4 +1,4 @@
-import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection, reconnectDelay } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, SDK_NAME, SDK_VERSION, WebSocketConnection, reconnectDelay } from './WebSocketConnection';
 
 describe('reconnectDelay', () => {
     it('doubles up to a minute, half of it random', () => {
@@ -232,6 +232,16 @@ describe('WebSocketConnection', () => {
 
         expect(logMessages).toContain('Ingestion rejected part of a message: Rejected the message: data[0] is not a number');
         expect((connection as any).pending.count).toBe(0);
+    });
+
+    it('sends its name and version in the init, the version kept in step with package.json', () => {
+        expect(SDK_VERSION).toBe(require('../package.json').version);
+        expect(SDK_NAME).toBe(require('../package.json').name);
+
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token' });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        expect(JSON.parse(ws.sent[0]).sdk).toEqual({ name: SDK_NAME, version: SDK_VERSION });
     });
 
     it('waits longer after each failed attempt, and minutes after the key is refused', () => {

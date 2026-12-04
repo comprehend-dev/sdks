@@ -1,5 +1,7 @@
 package telemetry
 
+import "runtime/debug"
+
 // HrTime represents high-resolution time as [seconds, nanoseconds]
 type HrTime [2]int64
 
@@ -16,6 +18,36 @@ type InitMessage struct {
 	Event           string `json:"event"`
 	ProtocolVersion int    `json:"protocolVersion"`
 	Token           string `json:"token"`
+	// Logged by ingestion, so it can tell which SDK versions are still in use.
+	SDK *SDKInfo `json:"sdk,omitempty"`
+}
+
+// SDKInfo names the SDK in the init message.
+type SDKInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+const sdkModulePath = "github.com/comprehend-dev/sdks/telemetry-go"
+
+// sdkVersion is the version of this module the application was built with.
+func sdkVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	if info.Main.Path == sdkModulePath {
+		return info.Main.Version
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == sdkModulePath {
+			if dep.Replace != nil {
+				return dep.Replace.Version
+			}
+			return dep.Version
+		}
+	}
+	return "unknown"
 }
 
 // NewInitMessage creates an initialization message
@@ -24,6 +56,7 @@ func NewInitMessage(token string) *InitMessage {
 		Event:           "init",
 		ProtocolVersion: 2,
 		Token:           token,
+		SDK:             &SDKInfo{Name: sdkModulePath, Version: sdkVersion()},
 	}
 }
 

@@ -14,6 +14,9 @@ import { PendingMessages } from './PendingMessages';
 
 const INGESTION_ENDPOINT = process.env.COMPREHEND_INGESTION_ENDPOINT || 'wss://ingestion.comprehend.dev';
 
+// The published package always carries its package.json, one level above both src/ and dist/.
+const { name: SDK_NAME, version: SDK_VERSION } = require('../package.json') as { name: string, version: string };
+
 export const MAX_PENDING_MESSAGES = 2048;
 export const MAX_PENDING_SIZE = 16 * 1024 * 1024;
 // Entities and interactions are sent once per process, so one dropped here takes every observation
@@ -115,6 +118,7 @@ export class WebSocketConnection {
             event: 'init',
             protocolVersion: 2,
             token: this.token,
+            sdk: { name: SDK_NAME, version: SDK_VERSION },
         };
         this.sendRaw(init);
     }

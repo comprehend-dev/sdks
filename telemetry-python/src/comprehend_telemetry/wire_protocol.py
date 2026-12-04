@@ -63,6 +63,8 @@ class InitMessage:
     event: Literal["init"] = "init"
     protocolVersion: Literal[2] = 2
     token: str = ""
+    # {"name", "version"}: logged by ingestion, so it can tell which SDK versions are still in use
+    sdk: Optional[Dict[str, str]] = None
 
 
 @dataclass

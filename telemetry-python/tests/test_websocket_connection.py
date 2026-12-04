@@ -101,6 +101,8 @@ class TestWebSocketConnection:
         assert sent_message['event'] == 'init'
         assert sent_message['protocolVersion'] == 2
         assert sent_message['token'] == 'test-token'
+        from importlib.metadata import version
+        assert sent_message['sdk'] == {'name': 'comprehend-telemetry', 'version': version('comprehend-telemetry')}
         conn.close()
 
     def test_authorization_with_custom_metrics(self):

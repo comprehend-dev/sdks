@@ -166,6 +166,13 @@ func TestAckWithWarningIsLoggedAndDropsTheMessage(t *testing.T) {
 	}
 }
 
+func TestInitNamesTheSDK(t *testing.T) {
+	msg := NewInitMessage("token")
+	if msg.SDK == nil || msg.SDK.Name != sdkModulePath || msg.SDK.Version == "" {
+		t.Errorf("got %+v", msg.SDK)
+	}
+}
+
 func TestInitMessageCreation(t *testing.T) {
 	msg := NewInitMessage("test-token-123")
 

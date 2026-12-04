@@ -20,6 +20,8 @@ export interface InitMessage {
     event: "init";
     protocolVersion: 2;
     token: string;
+    // Logged by ingestion, so it can tell which SDK versions are still in use.
+    sdk?: { name: string; version: string };
 }
 
 export interface InitAck {

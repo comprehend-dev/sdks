@@ -140,7 +140,8 @@ describe('WebSocketConnection', () => {
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify({
                 event: 'init',
                 protocolVersion: 2,
-                token: 'test-token'
+                token: 'test-token',
+                sdk: { name: '@comprehend/telemetry-node', version: require('../package.json').version },
             }));
             expect(logMessages).toContain('WebSocket connected. Sending init/auth message.');
         });

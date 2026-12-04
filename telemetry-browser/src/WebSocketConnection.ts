@@ -16,6 +16,10 @@ import { PendingMessages } from './PendingMessages';
 
 const INGESTION_ENDPOINT = 'wss://ingestion.comprehend.dev';
 
+// Kept in step with package.json by a test; reading package.json would put all of it in the bundle.
+export const SDK_NAME = '@comprehend/telemetry-browser';
+export const SDK_VERSION = '0.2.4';
+
 // Smaller than on a server: this lives in a browser tab.
 export const MAX_PENDING_MESSAGES = 512;
 export const MAX_PENDING_SIZE = 4 * 1024 * 1024;
@@ -154,6 +158,7 @@ export class WebSocketConnection {
             event: 'init',
             protocolVersion: 2,
             token: this.token,
+            sdk: { name: SDK_NAME, version: SDK_VERSION },
         };
         this.sendRaw(init);
     }
