@@ -1,6 +1,7 @@
 export type HrTime = [number, number]; // [seconds, nanoseconds]
 
-export type AttributeType = string | number | boolean;
+// As OpenTelemetry allows, minus nulls in arrays: ingestion takes an array of one kind of primitive.
+export type AttributeType = string | number | boolean | string[] | number[] | boolean[];
 
 export type ObservationInputMessage = InitMessage | StartContextMessage | EndContextMessage
                                       | NewObservedEntityMessage | NewObservedInteractionMessage
@@ -12,10 +13,15 @@ export type ObservationOutputMessage = InitAck | ContextAck | CustomMetricChange
 
 // Initialization
 
+// Every ack other than ack-authorized may carry a warning: what of the message ingestion rejected
+// and why. A rejected message is not sent again; nothing could make it pass.
+
 export interface InitMessage {
     event: "init";
     protocolVersion: 2;
     token: string;
+    // Logged by ingestion, so it can tell which SDK versions are still in use.
+    sdk?: { name: string; version: string };
 }
 
 export interface InitAck {
@@ -83,6 +89,7 @@ export interface EndContextMessage {
 export interface ContextAck {
     type: "ack-context";
     seq: number;
+    warning?: string;
 }
 
 
@@ -111,6 +118,7 @@ export interface NewObservedHttpServiceMessage extends NewObservedEntityMessage 
 export interface ObservedAck {
     type: "ack-observed";
     hash: string;
+    warning?: string;
 }
 
 
@@ -173,6 +181,7 @@ export type Observation = HttpClientObservation | CustomObservation;
 export interface ObservationsAck {
     type: "ack-observations";
     seq: number;
+    warning?: string;
 }
 
 
@@ -198,6 +207,7 @@ export interface TimeSeriesDataPoint {
 export interface TimeSeriesMetricsAck {
     type: "ack-timeseries";
     seq: number;
+    warning?: string;
 }
 
 
@@ -223,6 +233,7 @@ export interface CumulativeDataPoint {
 export interface CumulativeMetricsAck {
     type: "ack-cumulative";
     seq: number;
+    warning?: string;
 }
 
 
@@ -245,6 +256,7 @@ export interface TraceSpan {
 export interface TraceSpansAck {
     type: "ack-tracespans";
     seq: number;
+    warning?: string;
 }
 
 

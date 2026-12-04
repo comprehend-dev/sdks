@@ -1,8 +1,8 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -76,13 +76,11 @@ func TestProcessorServiceDiscovery_NoDuplicates(t *testing.T) {
 	svcHash := hashIDString("service:my-svc::")
 	// Only one entity message per hash
 	count := 0
-	env.conn.mu.RLock()
-	for hash := range env.conn.unacknowledgedObserved {
-		if hash == svcHash {
+	for _, data := range allPending(env.conn) {
+		if strings.Contains(string(data), `"hash":"`+svcHash+`"`) {
 			count++
 		}
 	}
-	env.conn.mu.RUnlock()
 	if count != 1 {
 		t.Errorf("expected 1 service entity, got %d", count)
 	}
@@ -100,7 +98,7 @@ func TestProcessorServiceDiscovery_NoServiceName(t *testing.T) {
 	drainMessages()
 
 	env := &testEnv{conn: conn}
-	if len(env.conn.unacknowledgedObserved) != 0 {
+	if len(pendingWith[NewObservedServiceMessage](env.conn, "new-entity")) != 0 {
 		t.Error("expected no entities sent when service.name is absent")
 	}
 }
@@ -326,12 +324,7 @@ func TestProcessorDatabase_ConnectionStringNotSent(t *testing.T) {
 		t.Error("expected the database to be taken from the connection string")
 	}
 
-	env.conn.mu.RLock()
-	sent, err := json.Marshal(env.conn.unacknowledgedObserved)
-	env.conn.mu.RUnlock()
-	if err != nil {
-		t.Fatal(err)
-	}
+	sent := bytes.Join(allPending(env.conn), []byte("\n"))
 	if !strings.Contains(string(sent), `"user":"app"`) {
 		t.Errorf("expected the user to be sent, got %s", sent)
 	}
@@ -379,17 +372,14 @@ func TestProcessorTraceSpan_ParentID(t *testing.T) {
 	drainMessages()
 
 	// Find a trace span with a non-empty parent
-	env.conn.mu.RLock()
 	var parentFound bool
-	for _, v := range env.conn.unacknowledgedTraceSpans {
-		msg := v.(*TraceSpansMessage)
+	for _, msg := range pendingWith[TraceSpansMessage](env.conn, "tracespans") {
 		for _, ts := range msg.Data {
 			if ts.Parent != "" {
 				parentFound = true
 			}
 		}
 	}
-	env.conn.mu.RUnlock()
 
 	if !parentFound {
 		t.Error("expected at least one TraceSpan with a non-empty Parent")
@@ -418,16 +408,13 @@ func TestProcessorCustomSpanMatching_TypeRule(t *testing.T) {
 
 	// Should have an observation with custom type
 	found := false
-	env.conn.mu.RLock()
-	for _, v := range env.conn.unacknowledgedObservations {
-		msg := v.(*ObservationMessage)
+	for _, msg := range pendingObservations(env.conn) {
 		for _, o := range msg.Observations {
 			if co, ok := o.(*CustomObservation); ok && co.Subject == "custom-subject" {
 				found = true
 			}
 		}
 	}
-	env.conn.mu.RUnlock()
 
 	if !found {
 		t.Error("expected CustomObservation for matching server span")
@@ -449,18 +436,14 @@ func TestProcessorCustomSpanMatching_DoesNotMatchOtherKind(t *testing.T) {
 	makeSpan(env.tp, env.cap, "op", trace.SpanKindInternal)
 	drainMessages()
 
-	env.conn.mu.RLock()
-	for _, v := range env.conn.unacknowledgedObservations {
-		msg := v.(*ObservationMessage)
+	for _, msg := range pendingObservations(env.conn) {
 		for _, o := range msg.Observations {
 			if _, ok := o.(*CustomObservation); ok {
-				env.conn.mu.RUnlock()
 				t.Error("expected no CustomObservation for internal span")
 				return
 			}
 		}
 	}
-	env.conn.mu.RUnlock()
 }
 
 // --- matchSpanRule ---

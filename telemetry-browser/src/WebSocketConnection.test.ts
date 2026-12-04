@@ -1,4 +1,18 @@
-import { WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, SDK_NAME, SDK_VERSION, WebSocketConnection, reconnectDelay } from './WebSocketConnection';
+
+describe('reconnectDelay', () => {
+    it('doubles up to a minute, half of it random', () => {
+        expect(reconnectDelay(0, 1006, () => 0)).toBe(500);
+        expect(reconnectDelay(3, 1011, () => 1)).toBe(8000);
+        expect(reconnectDelay(10, 1006, () => 1)).toBe(60_000);
+    });
+
+    it('starts at a minute and goes up to ten minutes when the key or init is refused', () => {
+        expect(reconnectDelay(0, 1008, () => 1)).toBe(60_000);
+        expect(reconnectDelay(3, 1002, () => 1)).toBe(8 * 60_000);
+        expect(reconnectDelay(10, 1008, () => 1)).toBe(10 * 60_000);
+    });
+});
 
 // Mock WebSocket
 class MockWebSocket {
@@ -151,8 +165,102 @@ describe('WebSocketConnection', () => {
         ws.simulateMessage({ type: 'ack-observed', hash: 'svc-hash' });
 
         // Verify it was removed from unacknowledged
-        const unack = (connection as any).unacknowledgedObserved;
-        expect(unack.has('svc-hash')).toBe(false);
+        expect((connection as any).pendingObserved.count).toBe(0);
+    });
+
+    it('replays entities first and does not let a flood of telemetry push them out', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        connection.sendMessage({ event: 'cumulative', seq: 1, data: [] });
+        connection.sendMessage({ event: 'new-entity', type: 'service', hash: 'svc', name: 'svc' } as any);
+        for (let seq = 2; seq <= MAX_PENDING_MESSAGES * 2; seq++) {
+            connection.sendMessage({ event: 'cumulative', seq, data: [] });
+        }
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const replayed = ws.sent.map(s => JSON.parse(s));
+        expect(replayed[0].hash).toBe('svc');
+        expect(replayed.length).toBe(1 + MAX_PENDING_MESSAGES);
+    });
+
+    it('keeps at most MAX_PENDING_OBSERVED entities and interactions, dropping the oldest', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        for (let i = 1; i <= MAX_PENDING_OBSERVED + 3; i++) {
+            connection.sendMessage({ event: 'new-entity', type: 'service', hash: `svc${i}`, name: 'svc' } as any);
+        }
+        expect(logMessages.some(m =>
+            m.startsWith('Dropped 1 unacknowledged entity or interaction message(s)'))).toBe(true);
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const hashes = ws.sent.map(s => JSON.parse(s).hash);
+        expect(hashes.length).toBe(MAX_PENDING_OBSERVED);
+        expect(hashes[0]).toBe('svc4');
+    });
+
+    it('keeps at most MAX_PENDING_MESSAGES while not authorized, dropping the oldest', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        for (let seq = 1; seq <= MAX_PENDING_MESSAGES + 3; seq++) {
+            connection.sendMessage({ event: 'cumulative', seq, data: [] });
+        }
+        expect(logMessages.some(m => m.startsWith('Dropped 1 unacknowledged message(s)'))).toBe(true);
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const seqs = ws.sent.map(s => JSON.parse(s).seq);
+        expect(seqs.length).toBe(MAX_PENDING_MESSAGES);
+        expect(seqs[0]).toBe(4);
+    });
+
+    it('logs the warning of an ack and does not send the rejected message again', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        connection.sendMessage({ event: 'cumulative', seq: 7, data: [] });
+        ws.simulateMessage({ type: 'ack-cumulative', seq: 7, warning: 'Rejected the message: data[0] is not a number' });
+
+        expect(logMessages).toContain('Ingestion rejected part of a message: Rejected the message: data[0] is not a number');
+        expect((connection as any).pending.count).toBe(0);
+    });
+
+    it('sends its name and version in the init, the version kept in step with package.json', () => {
+        expect(SDK_VERSION).toBe(require('../package.json').version);
+        expect(SDK_NAME).toBe(require('../package.json').name);
+
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token' });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        expect(JSON.parse(ws.sent[0]).sdk).toEqual({ name: SDK_NAME, version: SDK_VERSION });
+    });
+
+    it('waits longer after each failed attempt, and minutes after the key is refused', () => {
+        const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+
+        for (let i = 0; i < 3; i++) {
+            ((connection as any).ws as MockWebSocket).simulateClose(1006, '');
+            jest.advanceTimersByTime(10_000);
+        }
+        ((connection as any).ws as MockWebSocket).simulateClose(1008, 'Authorization failed');
+        const delays = logMessages.filter(m => m.startsWith('Reconnecting in'));
+        expect(delays).toEqual([
+            'Reconnecting in 1000ms...', 'Reconnecting in 2000ms...', 'Reconnecting in 4000ms...',
+            'Reconnecting in 480000ms...',
+        ]);
+        connection.close();
+        randomSpy.mockRestore();
     });
 
     it('should handle custom-metric-change', () => {

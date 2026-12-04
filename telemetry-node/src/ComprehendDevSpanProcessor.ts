@@ -29,7 +29,7 @@ import {
     CustomMetricSpecification,
 } from "./wire-protocol";
 import {WebSocketConnection} from "./WebSocketConnection";
-import {getDeploymentEnvironment} from "./util";
+import {getDeploymentEnvironment, toAttributeValue} from "./util";
 
 interface ObservedService {
     name: string;
@@ -719,7 +719,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 const collectedAttrs: Record<string, AttributeType> = {};
                 for (const [key, value] of Object.entries(span.attributes)) {
                     if (value !== undefined) {
-                        collectedAttrs[key] = value as AttributeType;
+                        collectedAttrs[key] = toAttributeValue(value);
                     }
                 }
                 const observation: CustomObservation = {

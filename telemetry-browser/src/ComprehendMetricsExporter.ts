@@ -18,6 +18,7 @@ import {
     TimeSeriesDataPoint,
 } from './wire-protocol';
 import { WebSocketConnection } from './WebSocketConnection';
+import { toAttributeValue } from './util';
 
 export class ComprehendMetricsExporter implements PushMetricExporter {
     private readonly connection: WebSocketConnection;
@@ -142,7 +143,7 @@ function extractAttributes(
     for (const [key, value] of Object.entries(attrs)) {
         if (value === undefined) continue;
         if (filterKeys && !filterKeys.includes(key)) continue;
-        result[key] = value as AttributeType;
+        result[key] = toAttributeValue(value);
     }
     return result;
 }

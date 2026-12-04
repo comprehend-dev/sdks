@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -111,94 +112,143 @@ func drainMessages() {
 	time.Sleep(50 * time.Millisecond)
 }
 
-// getObservedEntity returns a queued entity message by hash
-func getObservedEntity(wsc *WebSocketConnection, hash string) interface{} {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return wsc.unacknowledgedObserved[hash]
+// allPending is every queued message in the order a replay sends them.
+func allPending(wsc *WebSocketConnection) [][]byte {
+	return append(wsc.pendingObserved.snapshot(), wsc.pending.snapshot()...)
 }
 
-// countObservations returns the number of queued observation messages
+// pendingWith decodes the queued messages of one event into T, oldest first.
+func pendingWith[T any](wsc *WebSocketConnection, event string) []*T {
+	var result []*T
+	for _, data := range allPending(wsc) {
+		var head struct {
+			Event string `json:"event"`
+		}
+		if json.Unmarshal(data, &head) != nil || head.Event != event {
+			continue
+		}
+		m := new(T)
+		if json.Unmarshal(data, m) == nil {
+			result = append(result, m)
+		}
+	}
+	return result
+}
+
+func first[T any](messages []*T) *T {
+	if len(messages) == 0 {
+		return nil
+	}
+	return messages[0]
+}
+
+// getObservedEntity returns a queued entity or interaction message by hash, as its own type
+func getObservedEntity(wsc *WebSocketConnection, hash string) interface{} {
+	for _, data := range wsc.pendingObserved.snapshot() {
+		var head struct {
+			Event string `json:"event"`
+			Type  string `json:"type"`
+			Hash  string `json:"hash"`
+		}
+		if json.Unmarshal(data, &head) != nil || head.Hash != hash {
+			continue
+		}
+		var m interface{}
+		switch head.Type {
+		case "service":
+			m = &NewObservedServiceMessage{}
+		case "http-route":
+			m = &NewObservedHttpRouteMessage{}
+		case "database":
+			m = &NewObservedDatabaseMessage{}
+		case "http-service":
+			m = &NewObservedHttpServiceMessage{}
+		case "http-request":
+			m = &NewObservedHttpRequestMessage{}
+		case "db-connection":
+			m = &NewObservedDatabaseConnectionMessage{}
+		default:
+			return nil
+		}
+		if json.Unmarshal(data, m) != nil {
+			return nil
+		}
+		return m
+	}
+	return nil
+}
+
+// pendingObservations decodes the queued ObservationMessages, each observation as its own type.
+func pendingObservations(wsc *WebSocketConnection) []*ObservationMessage {
+	messages := pendingWith[ObservationMessage](wsc, "observations")
+	for _, m := range messages {
+		for i, o := range m.Observations {
+			data, _ := json.Marshal(o)
+			var head struct {
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal(data, &head)
+			var typed interface{}
+			switch head.Type {
+			case "http-server":
+				typed = &HttpServerObservation{}
+			case "http-client":
+				typed = &HttpClientObservation{}
+			case "custom":
+				typed = &CustomObservation{}
+			default:
+				continue
+			}
+			if json.Unmarshal(data, typed) == nil {
+				m.Observations[i] = typed
+			}
+		}
+	}
+	return messages
+}
+
 func countObservations(wsc *WebSocketConnection) int {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return len(wsc.unacknowledgedObservations)
+	return len(pendingObservations(wsc))
 }
 
 // getObservation returns a queued ObservationMessage by seq
 func getObservation(wsc *WebSocketConnection, seq int) *ObservationMessage {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	if m, ok := wsc.unacknowledgedObservations[seq]; ok {
-		return m.(*ObservationMessage)
+	for _, m := range pendingObservations(wsc) {
+		if m.Seq == seq {
+			return m
+		}
 	}
 	return nil
 }
 
-// firstObservation returns the first queued ObservationMessage
 func firstObservation(wsc *WebSocketConnection) *ObservationMessage {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	for _, m := range wsc.unacknowledgedObservations {
-		return m.(*ObservationMessage)
-	}
-	return nil
+	return first(pendingObservations(wsc))
 }
 
-// countTraceSpans returns the number of queued TraceSpansMessages
 func countTraceSpans(wsc *WebSocketConnection) int {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return len(wsc.unacknowledgedTraceSpans)
+	return len(pendingWith[TraceSpansMessage](wsc, "tracespans"))
 }
 
-// countDbQueries returns the number of queued DatabaseQueryMessages
 func countDbQueries(wsc *WebSocketConnection) int {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return len(wsc.unacknowledgedDbQueries)
+	return len(pendingWith[DatabaseQueryMessage](wsc, "db-query"))
 }
 
-// firstDbQuery returns the first queued DatabaseQueryMessage
 func firstDbQuery(wsc *WebSocketConnection) *DatabaseQueryMessage {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	for _, m := range wsc.unacknowledgedDbQueries {
-		return m.(*DatabaseQueryMessage)
-	}
-	return nil
+	return first(pendingWith[DatabaseQueryMessage](wsc, "db-query"))
 }
 
-// countTimeseries returns the number of queued TimeSeriesMetricsMessages
 func countTimeseries(wsc *WebSocketConnection) int {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return len(wsc.unacknowledgedTimeseries)
+	return len(pendingWith[TimeSeriesMetricsMessage](wsc, "timeseries"))
 }
 
-// firstTimeseries returns the first queued TimeSeriesMetricsMessage
 func firstTimeseries(wsc *WebSocketConnection) *TimeSeriesMetricsMessage {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	for _, m := range wsc.unacknowledgedTimeseries {
-		return m.(*TimeSeriesMetricsMessage)
-	}
-	return nil
+	return first(pendingWith[TimeSeriesMetricsMessage](wsc, "timeseries"))
 }
 
-// countCumulative returns the number of queued CumulativeMetricsMessages
 func countCumulative(wsc *WebSocketConnection) int {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	return len(wsc.unacknowledgedCumulative)
+	return len(pendingWith[CumulativeMetricsMessage](wsc, "cumulative"))
 }
 
-// firstCumulative returns the first queued CumulativeMetricsMessage
 func firstCumulative(wsc *WebSocketConnection) *CumulativeMetricsMessage {
-	wsc.mu.RLock()
-	defer wsc.mu.RUnlock()
-	for _, m := range wsc.unacknowledgedCumulative {
-		return m.(*CumulativeMetricsMessage)
-	}
-	return nil
+	return first(pendingWith[CumulativeMetricsMessage](wsc, "cumulative"))
 }

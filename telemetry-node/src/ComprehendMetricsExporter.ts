@@ -18,7 +18,7 @@ import {
     TimeSeriesDataPoint,
 } from './wire-protocol';
 import { WebSocketConnection } from './WebSocketConnection';
-import { getDeploymentEnvironment } from './util';
+import { getDeploymentEnvironment, toAttributeValue } from './util';
 
 /**
  * Well-known Node.js runtime metric names that we forward as timeseries (gauge) metrics.
@@ -209,7 +209,7 @@ function extractAttributes(
     for (const [key, value] of Object.entries(attrs)) {
         if (value === undefined) continue;
         if (filterKeys && !filterKeys.includes(key)) continue;
-        result[key] = value as AttributeType;
+        result[key] = toAttributeValue(value);
     }
     return result;
 }

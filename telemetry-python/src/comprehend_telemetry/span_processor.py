@@ -27,6 +27,7 @@ from .wire_protocol import (
     TraceSpansMessage,
     TraceSpan,
     SpanMatcherRule,
+    to_attribute_value,
 )
 
 
@@ -668,7 +669,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                 collected_attrs: Dict[str, AttributeType] = {}
                 for key, value in span.attributes.items():
                     if value is not None:
-                        collected_attrs[key] = value
+                        collected_attrs[key] = to_attribute_value(value)
 
                 duration_ns = span.end_time - span.start_time if span.end_time else 0
                 observation = CustomObservation(

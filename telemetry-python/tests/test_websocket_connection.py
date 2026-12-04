@@ -3,8 +3,15 @@
 import json
 from unittest.mock import Mock, patch
 
-from comprehend_telemetry.websocket_connection import WebSocketConnection, SeqQueue
+from comprehend_telemetry.websocket_connection import (
+    MAX_PENDING_MESSAGES,
+    MAX_PENDING_OBSERVED,
+    PendingMessages,
+    WebSocketConnection,
+    reconnect_delay,
+)
 from comprehend_telemetry.wire_protocol import (
+    serialize_message,
     NewObservedServiceMessage,
     NewObservedHttpRouteMessage,
     ObservationMessage,
@@ -19,18 +26,47 @@ from comprehend_telemetry.wire_protocol import (
 )
 
 
-class TestSeqQueue:
-    def test_add_and_ack(self):
-        q = SeqQueue('ack-observations')
-        msg = Mock(seq=1)
-        q.add(msg)
-        assert list(q.values()) == [msg]
-        q.ack(1)
-        assert list(q.values()) == []
+class TestPendingMessages:
+    def test_keeps_messages_oldest_first_and_forgets_acked_ones(self):
+        pending = PendingMessages(10, 1000)
+        pending.add('hash:a', 'a')
+        pending.add('seq:1', 's1')
+        pending.add('seq:2', 's2')
+        pending.ack('seq:1')
+        pending.ack('seq:999')  # unknown: no error
+        assert pending.values() == ['a', 's2']
 
-    def test_ack_nonexistent(self):
-        q = SeqQueue('ack-observations')
-        q.ack(999)  # should not raise
+    def test_drops_the_oldest_beyond_the_count_limit(self):
+        pending = PendingMessages(2, 1000)
+        assert pending.add('seq:1', 'one') == 0
+        assert pending.add('seq:2', 'two') == 0
+        assert pending.add('seq:3', 'three') == 1
+        assert pending.values() == ['two', 'three']
+
+    def test_drops_the_oldest_beyond_the_size_limit(self):
+        pending = PendingMessages(100, 10)
+        pending.add('seq:1', '12345')
+        pending.add('seq:2', '12345')
+        assert pending.add('seq:3', '123') == 1
+        assert pending.values() == ['12345', '123']
+        # A message bigger than the whole limit is not kept at all.
+        assert pending.add('seq:4', '12345678901') == 3
+        assert len(pending) == 0
+
+
+class TestReconnectDelay:
+    def test_doubles_up_to_a_minute_half_of_it_random(self):
+        assert reconnect_delay(0, 1006, lambda: 0) == 0.5
+        assert reconnect_delay(0, 1006, lambda: 1) == 1.0
+        assert reconnect_delay(3, 1011, lambda: 1) == 8.0
+        assert reconnect_delay(10, None, lambda: 1) == 60.0
+        assert reconnect_delay(1000, 1006, lambda: 1) == 60.0
+
+    def test_waits_minutes_when_the_key_or_init_is_refused(self):
+        assert reconnect_delay(0, 1008, lambda: 1) == 60.0
+        assert reconnect_delay(1, 1002, lambda: 1) == 120.0
+        assert reconnect_delay(3, 1008, lambda: 1) == 480.0
+        assert reconnect_delay(10, 1008, lambda: 1) == 600.0
 
 
 class TestWebSocketConnection:
@@ -65,6 +101,8 @@ class TestWebSocketConnection:
         assert sent_message['event'] == 'init'
         assert sent_message['protocolVersion'] == 2
         assert sent_message['token'] == 'test-token'
+        from importlib.metadata import version
+        assert sent_message['sdk'] == {'name': 'comprehend-telemetry', 'version': version('comprehend-telemetry')}
         conn.close()
 
     def test_authorization_with_custom_metrics(self):
@@ -92,39 +130,73 @@ class TestWebSocketConnection:
         assert conn.next_seq() == 3
         conn.close()
 
-    def test_message_queuing_by_event_type(self):
+    def test_message_queuing_for_every_kind_in_order(self):
         conn = self._create_connection()
-
-        # Entity
         entity = NewObservedServiceMessage(hash='h1', name='svc')
+        messages = [
+            ObservationMessage(seq=1, observations=[]),
+            TimeSeriesMetricsMessage(seq=2, data=[]),
+            CumulativeMetricsMessage(seq=3, data=[]),
+            TraceSpansMessage(seq=4, data=[]),
+            DatabaseQueryMessage(seq=5, query="SELECT 1", from_="a", to="b", timestamp=0, duration=0),
+        ]
+        conn.send_message(messages[0])
         conn.send_message(entity)
-        assert 'h1' in conn.unacknowledged_observed
+        for message in messages[1:]:
+            conn.send_message(message)
+        assert conn.pending_observed.values() == [serialize_message(entity)]
+        assert conn.pending.values() == [serialize_message(m) for m in messages]
+        conn.close()
 
-        # Observations
-        obs = ObservationMessage(seq=1, observations=[])
-        conn.send_message(obs)
-        assert list(conn.observations_queue.values()) == [obs]
+    def test_replays_entities_first_and_telemetry_does_not_push_them_out(self):
+        conn = self._create_connection()
+        conn.send_message(CumulativeMetricsMessage(seq=1, data=[]))
+        conn.send_message(NewObservedServiceMessage(hash='svc', name='svc'))
+        for seq in range(2, MAX_PENDING_MESSAGES * 2 + 1):
+            conn.send_message(CumulativeMetricsMessage(seq=seq, data=[]))
 
-        # Timeseries
-        ts = TimeSeriesMetricsMessage(seq=2, data=[])
-        conn.send_message(ts)
-        assert list(conn.timeseries_queue.values()) == [ts]
+        self.mock_socket.send.reset_mock()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
+        replayed = [json.loads(c[0][0]) for c in self.mock_socket.send.call_args_list]
+        assert replayed[0]['hash'] == 'svc'
+        assert len(replayed) == 1 + MAX_PENDING_MESSAGES
+        conn.close()
 
-        # Cumulative
-        cum = CumulativeMetricsMessage(seq=3, data=[])
-        conn.send_message(cum)
-        assert list(conn.cumulative_queue.values()) == [cum]
+    def test_keeps_at_most_max_pending_observed_dropping_the_oldest(self):
+        conn = self._create_connection()
+        for i in range(1, MAX_PENDING_OBSERVED + 4):
+            conn.send_message(NewObservedServiceMessage(hash=f'svc{i}', name='svc'))
+        assert any(m.startswith('Dropped 1 unacknowledged entity or interaction message(s)')
+                   for m in self.log_messages)
+        hashes = [json.loads(s)['hash'] for s in conn.pending_observed.values()]
+        assert len(hashes) == MAX_PENDING_OBSERVED
+        assert hashes[0] == 'svc4'
+        conn.close()
 
-        # Trace spans
-        tsp = TraceSpansMessage(seq=4, data=[])
-        conn.send_message(tsp)
-        assert list(conn.trace_spans_queue.values()) == [tsp]
+    def test_keeps_at_most_max_pending_messages_dropping_the_oldest(self):
+        conn = self._create_connection()
+        for seq in range(1, MAX_PENDING_MESSAGES + 4):
+            conn.send_message(CumulativeMetricsMessage(seq=seq, data=[]))
+        assert any(m.startswith('Dropped 1 unacknowledged message(s)') for m in self.log_messages)
 
-        # DB query
-        dbq = DatabaseQueryMessage(seq=5, query="SELECT 1", from_="a", to="b", timestamp=0, duration=0)
-        conn.send_message(dbq)
-        assert list(conn.db_query_queue.values()) == [dbq]
+        self.mock_socket.send.reset_mock()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
+        seqs = [json.loads(c[0][0])['seq'] for c in self.mock_socket.send.call_args_list]
+        assert len(seqs) == MAX_PENDING_MESSAGES
+        assert seqs[0] == 4
+        conn.close()
 
+    def test_logs_the_warning_of_an_ack_and_drops_the_message(self):
+        conn = self._create_connection()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        conn.send_message(CumulativeMetricsMessage(seq=7, data=[]))
+        on_message(self.mock_socket, json.dumps({
+            'type': 'ack-cumulative', 'seq': 7, 'warning': 'Rejected the message: data[0] is not a number'}))
+        assert 'Ingestion rejected part of a message: Rejected the message: data[0] is not a number' \
+            in self.log_messages
+        assert len(conn.pending) == 0
         conn.close()
 
     def test_seq_based_ack_dispatch(self):
@@ -142,11 +214,11 @@ class TestWebSocketConnection:
 
         # Ack observations
         on_message(self.mock_socket, json.dumps({'type': 'ack-observations', 'seq': 1}))
-        assert list(conn.observations_queue.values()) == []
+        assert conn.pending.values() == [serialize_message(ts)]
 
         # Ack timeseries
         on_message(self.mock_socket, json.dumps({'type': 'ack-timeseries', 'seq': 2}))
-        assert list(conn.timeseries_queue.values()) == []
+        assert conn.pending.values() == []
 
         conn.close()
 
@@ -156,10 +228,10 @@ class TestWebSocketConnection:
 
         entity = NewObservedServiceMessage(hash='h1', name='svc')
         conn.send_message(entity)
-        assert 'h1' in conn.unacknowledged_observed
+        assert len(conn.pending_observed) == 1
 
         on_message(self.mock_socket, json.dumps({'type': 'ack-observed', 'hash': 'h1'}))
-        assert 'h1' not in conn.unacknowledged_observed
+        assert len(conn.pending_observed) == 0
         conn.close()
 
     def test_custom_metric_change_callback(self):
@@ -248,6 +320,30 @@ class TestWebSocketConnection:
             assert conn.authorized is False
             self.mock_timer_class.assert_called_once()
             self.mock_timer.start.assert_called_once()
+            conn.close()
+
+    def test_backs_off_and_starts_over_after_a_stable_connection(self):
+        with patch('comprehend_telemetry.websocket_connection.websocket.WebSocketApp', self.mock_socket_class), \
+             patch('comprehend_telemetry.websocket_connection.threading.Thread', self.mock_thread_class), \
+             patch('comprehend_telemetry.websocket_connection.threading.Timer', self.mock_timer_class), \
+             patch('comprehend_telemetry.websocket_connection.random.random', return_value=1.0), \
+             patch('comprehend_telemetry.websocket_connection.time.monotonic') as monotonic:
+            monotonic.return_value = 1000.0
+            conn = WebSocketConnection('test-org', 'test-token', self.mock_logger)
+            on_close = self.mock_socket_class.call_args[1]['on_close']
+            on_message = self.mock_socket_class.call_args[1]['on_message']
+
+            for _ in range(3):
+                on_close(self.mock_socket, 1006, '')
+            on_close(self.mock_socket, 1008, 'Authorization failed')
+            delays = [c[0][0] for c in self.mock_timer_class.call_args_list]
+            assert delays == [1.0, 2.0, 4.0, 480.0]
+
+            # Authorized for longer than a blip: the next close is a first attempt again.
+            on_message(self.mock_socket, json.dumps({'type': 'ack-authorized', 'customMetrics': []}))
+            monotonic.return_value = 1031.0
+            on_close(self.mock_socket, 1006, '')
+            assert self.mock_timer_class.call_args[0][0] == 1.0
             conn.close()
 
     def test_no_reconnect_after_explicit_close(self):

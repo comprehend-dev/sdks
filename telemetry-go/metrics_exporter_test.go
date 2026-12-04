@@ -263,14 +263,11 @@ func TestMetricsExporter_ServiceSubjectHash(t *testing.T) {
 	drainMessages()
 
 	subjects := map[string]bool{}
-	conn.mu.RLock()
-	for _, v := range conn.unacknowledgedTimeseries {
-		msg := v.(*TimeSeriesMetricsMessage)
+	for _, msg := range pendingWith[TimeSeriesMetricsMessage](conn, "timeseries") {
 		for _, dp := range msg.Data {
 			subjects[dp.Subject] = true
 		}
 	}
-	conn.mu.RUnlock()
 
 	if len(subjects) != 2 {
 		t.Errorf("expected 2 distinct service subjects, got %d", len(subjects))

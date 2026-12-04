@@ -1,4 +1,21 @@
-import { WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, reconnectDelay, WebSocketConnection } from './WebSocketConnection';
+
+describe('reconnectDelay', () => {
+    it('doubles up to a minute, half of it random', () => {
+        expect(reconnectDelay(0, 1006, () => 0)).toBe(500);
+        expect(reconnectDelay(0, 1006, () => 1)).toBe(1000);
+        expect(reconnectDelay(3, 1011, () => 1)).toBe(8000);
+        expect(reconnectDelay(10, 1006, () => 1)).toBe(60_000);
+        expect(reconnectDelay(1000, 1006, () => 1)).toBe(60_000);
+    });
+
+    it('starts at a minute and goes up to ten minutes when the key or init is refused', () => {
+        expect(reconnectDelay(0, 1008, () => 1)).toBe(60_000);
+        expect(reconnectDelay(1, 1002, () => 1)).toBe(120_000);
+        expect(reconnectDelay(3, 1008, () => 1)).toBe(8 * 60_000);
+        expect(reconnectDelay(10, 1008, () => 1)).toBe(10 * 60_000);
+    });
+});
 import {
     InitMessage,
     NewObservedServiceMessage,
@@ -123,7 +140,8 @@ describe('WebSocketConnection', () => {
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify({
                 event: 'init',
                 protocolVersion: 2,
-                token: 'test-token'
+                token: 'test-token',
+                sdk: { name: '@comprehend/telemetry-node', version: require('../package.json').version },
             }));
             expect(logMessages).toContain('WebSocket connected. Sending init/auth message.');
         });
@@ -338,6 +356,25 @@ describe('WebSocketConnection', () => {
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify(obs2));
         });
 
+        it('logs the warning of an ack and does not send the rejected message again', () => {
+            const msg: TimeSeriesMetricsMessage = { event: 'timeseries', seq: 6, data: [] };
+            connection.sendMessage(msg);
+
+            mockSocket._triggerMessage(JSON.stringify({
+                type: 'ack-timeseries', seq: 6, warning: 'Rejected the message: data[0] is not a number',
+            }));
+            expect(logMessages).toContain(
+                'Ingestion rejected part of a message: Rejected the message: data[0] is not a number');
+
+            mockSocket._triggerClose(1000, 'test');
+            jest.advanceTimersByTime(1000);
+            mockSocket._triggerOpen();
+            mockSocket.send.mockClear();
+            mockSocket._triggerMessage(authAck());
+            const sentEvents = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).event);
+            expect(sentEvents).not.toContain('timeseries');
+        });
+
         it('should handle timeseries acknowledgments', () => {
             const msg: TimeSeriesMetricsMessage = {
                 event: 'timeseries', seq: 5, data: []
@@ -466,6 +503,7 @@ describe('WebSocketConnection', () => {
 
         it('should reconnect automatically on close', () => {
             const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
 
             mockSocket._triggerClose(1000, 'Normal closure');
 
@@ -476,6 +514,39 @@ describe('WebSocketConnection', () => {
             expect(MockedWebSocket).toHaveBeenCalledTimes(2);
 
             setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
+        });
+
+        it('waits longer after each failed attempt, and starts over after a stable connection', () => {
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+            const delays = () => setTimeoutSpy.mock.calls.map(c => c[1]);
+
+            for (let i = 0; i < 3; i++) {
+                mockSocket._triggerClose(1006, '');
+                jest.advanceTimersByTime(10_000);
+                mockSocket._triggerOpen();
+            }
+            expect(delays()).toEqual([1000, 2000, 4000]);
+
+            // Authorized for longer than a blip: the next close is a first attempt again.
+            mockSocket._triggerMessage(authAck());
+            jest.advanceTimersByTime(31_000);
+            setTimeoutSpy.mockClear();
+            mockSocket._triggerClose(1006, '');
+            expect(delays()).toEqual([1000]);
+
+            setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
+        });
+
+        it('waits minutes after the key is refused', () => {
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
+            mockSocket._triggerClose(1008, 'Authorization failed');
+            expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 60_000);
+            setTimeoutSpy.mockRestore();
+            randomSpy.mockRestore();
         });
 
         it('should reset authorization state on close', () => {
@@ -575,6 +646,61 @@ describe('WebSocketConnection', () => {
 
             mockSocket._triggerMessage(authAck());
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify(msg));
+        });
+
+        it('keeps at most MAX_PENDING_MESSAGES while not connected, dropping the oldest', () => {
+            const total = MAX_PENDING_MESSAGES + 5;
+            for (let seq = 1; seq <= total; seq++) {
+                connection.sendMessage({ event: 'cumulative', seq, data: [] });
+            }
+            expect(logMessages.some(m => m.startsWith('Dropped 1 unacknowledged message(s)'))).toBe(true);
+
+            mockSocket._triggerMessage(authAck());
+            const replayedSeqs = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).seq);
+            expect(replayedSeqs.length).toBe(MAX_PENDING_MESSAGES);
+            expect(replayedSeqs[0]).toBe(6);
+            expect(replayedSeqs[replayedSeqs.length - 1]).toBe(total);
+        });
+
+        it('replays entities and interactions before other messages, each in the order sent', () => {
+            const service = (hash: string): NewObservedServiceMessage =>
+                ({ event: 'new-entity', type: 'service', hash, name: hash });
+            connection.sendMessage(service('svc'));
+            connection.sendMessage({ event: 'cumulative', seq: 1, data: [] });
+            connection.sendMessage(service('svc2'));
+            connection.sendMessage({ event: 'cumulative', seq: 2, data: [] });
+
+            mockSocket._triggerMessage(authAck());
+            const replayed = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]));
+            expect(replayed.map(m => m.hash ?? m.seq)).toEqual(['svc', 'svc2', 1, 2]);
+        });
+
+        it('does not let a flood of telemetry push out an entity sent before it', () => {
+            const service: NewObservedServiceMessage = { event: 'new-entity', type: 'service', hash: 'svc', name: 'svc' };
+            connection.sendMessage(service);
+            for (let seq = 1; seq <= MAX_PENDING_MESSAGES * 2; seq++) {
+                connection.sendMessage({ event: 'cumulative', seq, data: [] });
+            }
+
+            mockSocket._triggerMessage(authAck());
+            const replayed = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]));
+            expect(replayed[0]).toEqual(service);
+            expect(replayed.length).toBe(1 + MAX_PENDING_MESSAGES);
+        });
+
+        it('keeps at most MAX_PENDING_OBSERVED entities and interactions, dropping the oldest', () => {
+            const total = MAX_PENDING_OBSERVED + 3;
+            for (let i = 1; i <= total; i++) {
+                const service: NewObservedServiceMessage = { event: 'new-entity', type: 'service', hash: `svc${i}`, name: 'svc' };
+                connection.sendMessage(service);
+            }
+            expect(logMessages.some(m =>
+                m.startsWith('Dropped 1 unacknowledged entity or interaction message(s)'))).toBe(true);
+
+            mockSocket._triggerMessage(authAck());
+            const replayedHashes = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).hash);
+            expect(replayedHashes.length).toBe(MAX_PENDING_OBSERVED);
+            expect(replayedHashes[0]).toBe('svc4');
         });
 
         it('should queue and replay cumulative messages', () => {
