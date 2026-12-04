@@ -221,6 +221,19 @@ describe('WebSocketConnection', () => {
         expect(seqs[0]).toBe(4);
     });
 
+    it('logs the warning of an ack and does not send the rejected message again', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+
+        connection.sendMessage({ event: 'cumulative', seq: 7, data: [] });
+        ws.simulateMessage({ type: 'ack-cumulative', seq: 7, warning: 'Rejected the message: data[0] is not a number' });
+
+        expect(logMessages).toContain('Ingestion rejected part of a message: Rejected the message: data[0] is not a number');
+        expect((connection as any).pending.count).toBe(0);
+    });
+
     it('waits longer after each failed attempt, and minutes after the key is refused', () => {
         const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(1);
         const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });

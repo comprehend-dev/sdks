@@ -186,6 +186,17 @@ class TestWebSocketConnection:
         assert seqs[0] == 4
         conn.close()
 
+    def test_logs_the_warning_of_an_ack_and_drops_the_message(self):
+        conn = self._create_connection()
+        on_message = self.mock_socket_class.call_args[1]['on_message']
+        conn.send_message(CumulativeMetricsMessage(seq=7, data=[]))
+        on_message(self.mock_socket, json.dumps({
+            'type': 'ack-cumulative', 'seq': 7, 'warning': 'Rejected the message: data[0] is not a number'}))
+        assert 'Ingestion rejected part of a message: Rejected the message: data[0] is not a number' \
+            in self.log_messages
+        assert len(conn.pending) == 0
+        conn.close()
+
     def test_seq_based_ack_dispatch(self):
         conn = self._create_connection()
         on_message = self.mock_socket_class.call_args[1]['on_message']

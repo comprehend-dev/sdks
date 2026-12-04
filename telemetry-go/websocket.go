@@ -257,6 +257,10 @@ func (wsc *WebSocketConnection) onMessage(data []byte) {
 		return
 	}
 
+	if warning, ok := msg["warning"].(string); ok && warning != "" {
+		wsc.log("Ingestion rejected part of a message", "warning", warning)
+	}
+
 	switch msgType {
 	case "ack-authorized":
 		// Parse the full InitAck to get custom metrics

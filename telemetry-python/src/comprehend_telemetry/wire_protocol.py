@@ -55,6 +55,9 @@ def hrtime_now() -> List[int]:
 
 # Initialization
 
+# Every ack other than ack-authorized may carry a "warning": what of the message ingestion rejected
+# and why. A rejected message is not sent again; nothing could make it pass.
+
 @dataclass
 class InitMessage:
     event: Literal["init"] = "init"

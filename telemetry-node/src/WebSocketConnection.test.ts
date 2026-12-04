@@ -355,6 +355,25 @@ describe('WebSocketConnection', () => {
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify(obs2));
         });
 
+        it('logs the warning of an ack and does not send the rejected message again', () => {
+            const msg: TimeSeriesMetricsMessage = { event: 'timeseries', seq: 6, data: [] };
+            connection.sendMessage(msg);
+
+            mockSocket._triggerMessage(JSON.stringify({
+                type: 'ack-timeseries', seq: 6, warning: 'Rejected the message: data[0] is not a number',
+            }));
+            expect(logMessages).toContain(
+                'Ingestion rejected part of a message: Rejected the message: data[0] is not a number');
+
+            mockSocket._triggerClose(1000, 'test');
+            jest.advanceTimersByTime(1000);
+            mockSocket._triggerOpen();
+            mockSocket.send.mockClear();
+            mockSocket._triggerMessage(authAck());
+            const sentEvents = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).event);
+            expect(sentEvents).not.toContain('timeseries');
+        });
+
         it('should handle timeseries acknowledgments', () => {
             const msg: TimeSeriesMetricsMessage = {
                 event: 'timeseries', seq: 5, data: []

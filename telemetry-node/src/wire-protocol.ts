@@ -11,6 +11,9 @@ export type ObservationOutputMessage = InitAck | ContextAck | CustomMetricChange
 
 // Initialization
 
+// Every ack other than ack-authorized may carry a warning: what of the message ingestion rejected
+// and why. A rejected message is not sent again; nothing could make it pass.
+
 export interface InitMessage {
     event: "init";
     protocolVersion: 2;
@@ -47,6 +50,7 @@ export interface EndContextMessage {
 export interface ContextAck {
     type: "ack-context";
     seq: number;
+    warning?: string;
 }
 
 
@@ -112,6 +116,7 @@ export interface NewObservedAIToolMessage extends NewObservedEntityMessage {
 export interface ObservedAck {
     type: "ack-observed";
     hash: string;
+    warning?: string;
 }
 
 
@@ -247,6 +252,7 @@ export interface CustomObservation extends BaseObservation {
 export interface ObservationsAck {
     type: "ack-observations";
     seq: number;
+    warning?: string;
 }
 
 
@@ -272,6 +278,7 @@ export interface TimeSeriesDataPoint {
 export interface TimeSeriesMetricsAck {
     type: "ack-timeseries";
     seq: number;
+    warning?: string;
 }
 
 
@@ -297,6 +304,7 @@ export interface CumulativeDataPoint {
 export interface CumulativeMetricsAck {
     type: "ack-cumulative";
     seq: number;
+    warning?: string;
 }
 
 
@@ -319,6 +327,7 @@ export interface TraceSpan {
 export interface TraceSpansAck {
     type: "ack-tracespans";
     seq: number;
+    warning?: string;
 }
 
 
@@ -343,6 +352,7 @@ export interface DatabaseQueryMessage {
 export interface DatabaseQueryAck {
     type: "ack-db-query";
     seq: number;
+    warning?: string;
 }
 
 

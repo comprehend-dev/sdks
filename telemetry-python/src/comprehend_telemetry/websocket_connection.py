@@ -187,6 +187,10 @@ class WebSocketConnection:
             msg_data = json.loads(message)
             msg_type = msg_data.get("type")
 
+            warning = msg_data.get("warning")
+            if warning:
+                self._log(f"Ingestion rejected part of a message: {warning}")
+
             if msg_type == "ack-authorized":
                 self.authorized = True
                 self._authorized_at = time.monotonic()

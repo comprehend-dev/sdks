@@ -123,6 +123,10 @@ export class WebSocketConnection {
         try {
             const msg: ObservationOutputMessage = JSON.parse(data.toString());
 
+            if ('warning' in msg && msg.warning) {
+                this.log(`Ingestion rejected part of a message: ${msg.warning}`);
+            }
+
             if (msg.type === 'ack-authorized') {
                 this.authorized = true;
                 this.authorizedAt = Date.now();

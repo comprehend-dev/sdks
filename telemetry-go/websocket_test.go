@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"log/slog"
 	"os"
 	"strconv"
@@ -146,6 +147,22 @@ func TestQueueKeepsAtMostMaxPendingObserved(t *testing.T) {
 	queued := wsc.pendingObserved.snapshot()
 	if len(queued) != maxPendingObserved || !strings.Contains(string(queued[0]), `"hash":"svc4"`) {
 		t.Errorf("got %d queued starting with %s", len(queued), queued[0])
+	}
+}
+
+func TestAckWithWarningIsLoggedAndDropsTheMessage(t *testing.T) {
+	var logged bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	wsc := newWebSocketConnection("test-org", "test-token", WebSocketConnectionOptions{Logger: logger})
+	wsc.handleSendMessage(&CumulativeMetricsMessage{Event: "cumulative", Seq: 7})
+
+	wsc.onMessage([]byte(`{"type":"ack-cumulative","seq":7,"warning":"Rejected the message: data[0] is not a number"}`))
+
+	if wsc.pending.len() != 0 {
+		t.Error("expected the acked message to be dropped")
+	}
+	if !strings.Contains(logged.String(), "Rejected the message: data[0] is not a number") {
+		t.Errorf("warning not logged: %s", logged.String())
 	}
 }
 

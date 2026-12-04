@@ -8,6 +8,9 @@ type AttributeType interface{}
 
 // Message types
 
+// Every ack other than ack-authorized may carry a "warning": what of the message ingestion
+// rejected and why. A rejected message is not sent again; nothing could make it pass.
+
 // InitMessage is sent to initialize the connection with authentication
 type InitMessage struct {
 	Event           string `json:"event"`
