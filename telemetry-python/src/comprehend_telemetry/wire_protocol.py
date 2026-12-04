@@ -8,7 +8,31 @@ import json
 # TypeScript uses HrTime which is [seconds, nanoseconds]
 HrTime = int  # nanoseconds since epoch
 
-AttributeType = Union[str, int, float, bool]
+# As OpenTelemetry allows, minus None in sequences: ingestion takes a list of one kind of primitive.
+AttributeType = Union[str, int, float, bool, List[str], List[int], List[float], List[bool]]
+
+
+def _primitive_kind(value: Any) -> Optional[str]:
+    # bool is an int in Python, but not in JSON
+    if isinstance(value, bool):
+        return 'bool'
+    if isinstance(value, (int, float)):
+        return 'number'
+    if isinstance(value, str):
+        return 'str'
+    return None
+
+
+def to_attribute_value(value: Any) -> AttributeType:
+    """An attribute value as ingestion accepts it. Anything else becomes JSON text, so that it does
+    not get the whole observation rejected: a sequence with None or of mixed kinds, a mapping."""
+    if _primitive_kind(value) is not None:
+        return value
+    if isinstance(value, (list, tuple)):
+        kinds = {_primitive_kind(item) for item in value}
+        if len(kinds) <= 1 and None not in kinds:
+            return list(value)
+    return json.dumps(value, default=str, separators=(',', ':'))
 
 
 # Utility functions for time conversion

@@ -1,6 +1,7 @@
 export type HrTime = [number, number]; // [seconds, nanoseconds]
 
-export type AttributeType = string | number | boolean;
+// As OpenTelemetry allows, minus nulls in arrays: ingestion takes an array of one kind of primitive.
+export type AttributeType = string | number | boolean | string[] | number[] | boolean[];
 
 export type ObservationInputMessage = InitMessage | StartContextMessage | EndContextMessage
                                       | NewObservedEntityMessage | NewObservedInteractionMessage

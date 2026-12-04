@@ -32,6 +32,7 @@ from .wire_protocol import (
     TimeSeriesDataPoint,
     CumulativeMetricsMessage,
     CumulativeDataPoint,
+    to_attribute_value,
 )
 
 
@@ -205,5 +206,5 @@ def _extract_attributes(
             continue
         if filter_keys and key not in filter_keys:
             continue
-        result[key] = value
+        result[key] = to_attribute_value(value)
     return result

@@ -232,7 +232,8 @@ export interface HttpServerObservation extends BaseObservation {
     userAgent?: string;
 }
 
-export type AttributeType = string | number | boolean;
+// As OpenTelemetry allows, minus nulls in arrays: ingestion takes an array of one kind of primitive.
+export type AttributeType = string | number | boolean | string[] | number[] | boolean[];
 
 export interface CustomObservation extends BaseObservation {
     type: "custom";
