@@ -4,37 +4,27 @@ import {
     AttributeType,
     CustomMetricSpecification,
     InitMessage,
-    NewObservedEntityMessage,
-    NewObservedInteractionMessage,
     ObservationInputMessage,
     ObservationOutputMessage,
     StartProcessContextMessage,
     InitAck,
 } from './wire-protocol';
 import { hrTimeNow } from './util';
+import { PendingMessages } from './PendingMessages';
 
 const INGESTION_ENDPOINT = process.env.COMPREHEND_INGESTION_ENDPOINT || 'wss://ingestion.comprehend.dev';
 
-/** A queue of unacknowledged messages keyed by sequence number, with an associated ack type. */
-class SeqQueue<T extends { seq: number }> {
-    readonly ackType: string;
-    private readonly pending = new Map<number, T>();
+export const MAX_PENDING_MESSAGES = 2048;
+export const MAX_PENDING_SIZE = 16 * 1024 * 1024;
+// Entities and interactions are sent once per process, so one dropped here takes every observation
+// about it with it. They get a store of their own that telemetry cannot push them out of; its
+// bound only guards against something absurd.
+export const MAX_PENDING_OBSERVED = 10_000;
+export const MAX_PENDING_OBSERVED_SIZE = 4 * 1024 * 1024;
 
-    constructor(ackType: string) {
-        this.ackType = ackType;
-    }
-
-    add(message: T): void {
-        this.pending.set(message.seq, message);
-    }
-
-    ack(seq: number): void {
-        this.pending.delete(seq);
-    }
-
-    values(): IterableIterator<T> {
-        return this.pending.values();
-    }
+// 1, 10, 100, ...: enough to notice drops, without a line per message during an outage
+function isPowerOfTen(n: number): boolean {
+    return Number.isInteger(Math.log10(n));
 }
 
 export class WebSocketConnection {
@@ -43,15 +33,14 @@ export class WebSocketConnection {
     private readonly logger?: (message: string) => void;
     private readonly onAuthorized?: (ack: InitAck) => void;
     private readonly onCustomMetricChange?: (specs: CustomMetricSpecification[]) => void;
-    private readonly unacknowledgedObserved = new Map<string, NewObservedEntityMessage | NewObservedInteractionMessage>();
 
-    private readonly seqQueues: Record<string, SeqQueue<any>>;
-    private readonly observationsQueue = new SeqQueue<any>('ack-observations');
-    private readonly timeseriesQueue = new SeqQueue<any>('ack-timeseries');
-    private readonly cumulativeQueue = new SeqQueue<any>('ack-cumulative');
-    private readonly traceSpansQueue = new SeqQueue<any>('ack-tracespans');
-    private readonly dbQueryQueue = new SeqQueue<any>('ack-db-query');
-    private readonly contextQueue = new SeqQueue<StartProcessContextMessage>('ack-context');
+    // Everything sent and not acked yet, except contexts: those are started afresh on each connection.
+    // Entities and interactions (keyed by hash) are replayed first, so they come before the
+    // observations about them.
+    private readonly pendingObserved = new PendingMessages(MAX_PENDING_OBSERVED, MAX_PENDING_OBSERVED_SIZE);
+    private readonly pending = new PendingMessages(MAX_PENDING_MESSAGES, MAX_PENDING_SIZE);
+    private droppedObserved = 0;
+    private droppedMessages = 0;
 
     private socket: WebSocket | null = null;
     private reconnectDelay = 1000;
@@ -75,13 +64,6 @@ export class WebSocketConnection {
         this.logger = options.logger;
         this.onAuthorized = options.onAuthorized;
         this.onCustomMetricChange = options.onCustomMetricChange;
-
-        // Build a lookup from ack type to queue for dispatch in onMessage
-        this.seqQueues = {};
-        for (const q of [this.observationsQueue, this.timeseriesQueue, this.cumulativeQueue,
-                         this.traceSpansQueue, this.dbQueryQueue, this.contextQueue]) {
-            this.seqQueues[q.ackType] = q;
-        }
 
         this.connect();
     }
@@ -135,21 +117,15 @@ export class WebSocketConnection {
                     this.sendContextStart();
                 }
 
-                // Replay entities and interactions
-                for (const message of this.unacknowledgedObserved.values()) {
-                    this.sendRaw(message);
+                for (const json of this.pendingObserved.values()) {
+                    this.sendJson(json);
                 }
-
-                // Replay all seq-based queues
-                for (const q of Object.values(this.seqQueues)) {
-                    if (q === this.contextQueue) continue; // already sent above
-                    for (const message of q.values()) {
-                        this.sendRaw(message);
-                    }
+                for (const json of this.pending.values()) {
+                    this.sendJson(json);
                 }
             }
             else if (msg.type === 'ack-observed') {
-                this.unacknowledgedObserved.delete(msg.hash);
+                this.pendingObserved.ack(msg.hash);
             }
             else if (msg.type === 'custom-metric-change') {
                 if (this.onCustomMetricChange) {
@@ -157,11 +133,7 @@ export class WebSocketConnection {
                 }
             }
             else if ('seq' in msg) {
-                // Dispatch seq-based acks to the appropriate queue
-                const queue = this.seqQueues[msg.type];
-                if (queue) {
-                    queue.ack(msg.seq);
-                }
+                this.pending.ack(String(msg.seq));
             }
         } catch (e) {
             this.log('Error parsing message from server: ' + (e instanceof Error ? e.message : String(e)));
@@ -181,8 +153,12 @@ export class WebSocketConnection {
     }
 
     private sendRaw(message: ObservationInputMessage): void {
+        this.sendJson(JSON.stringify(message));
+    }
+
+    private sendJson(json: string): void {
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-            this.socket.send(JSON.stringify(message));
+            this.socket.send(json);
         }
     }
 
@@ -198,7 +174,6 @@ export class WebSocketConnection {
             serviceEntityHash: this.processContext.serviceEntityHash,
             resources: this.processContext.resources,
         };
-        this.contextQueue.add(contextMsg);
         this.sendRaw(contextMsg);
     }
 
@@ -210,27 +185,29 @@ export class WebSocketConnection {
     }
 
     public sendMessage(message: ObservationInputMessage): void {
-        if (message.event === 'new-entity' || message.event === 'new-interaction') {
-            this.unacknowledgedObserved.set(message.hash, message);
-        }
-        else if (message.event === 'observations') {
-            this.observationsQueue.add(message);
-        }
-        else if (message.event === 'timeseries') {
-            this.timeseriesQueue.add(message);
-        }
-        else if (message.event === 'cumulative') {
-            this.cumulativeQueue.add(message);
-        }
-        else if (message.event === 'tracespans') {
-            this.traceSpansQueue.add(message);
-        }
-        else if (message.event === 'db-query') {
-            this.dbQueryQueue.add(message);
+        const json = JSON.stringify(message);
+        if ('hash' in message) {
+            const dropped = this.pendingObserved.add(message.hash, json);
+            if (dropped > 0) {
+                this.droppedObserved += dropped;
+                if (isPowerOfTen(this.droppedObserved)) {
+                    this.log(`Dropped ${this.droppedObserved} unacknowledged entity or interaction message(s) so far: ` +
+                        `more than ${MAX_PENDING_OBSERVED} messages or ${MAX_PENDING_OBSERVED_SIZE} characters were waiting.`);
+                }
+            }
+        } else if ('seq' in message) {
+            const dropped = this.pending.add(String(message.seq), json);
+            if (dropped > 0) {
+                this.droppedMessages += dropped;
+                if (isPowerOfTen(this.droppedMessages)) {
+                    this.log(`Dropped ${this.droppedMessages} unacknowledged message(s) so far: ` +
+                        `more than ${MAX_PENDING_MESSAGES} messages or ${MAX_PENDING_SIZE} characters were waiting.`);
+                }
+            }
         }
 
         if (this.authorized) {
-            this.sendRaw(message);
+            this.sendJson(json);
         }
     }
 

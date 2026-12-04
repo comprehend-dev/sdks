@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,15 @@ import (
 const (
 	ingestionEndpoint = "wss://ingestion.comprehend.dev"
 	reconnectDelay    = 1 * time.Second
+
+	maxPendingMessages = 2048
+	maxPendingBytes    = 16 * 1024 * 1024
+
+	// Entities and interactions are sent once per process, so one dropped here takes every
+	// observation about it with it. They get a store of their own that telemetry cannot push them
+	// out of; its bound only guards against something absurd.
+	maxPendingObserved      = 10_000
+	maxPendingObservedBytes = 4 * 1024 * 1024
 )
 
 // contextStartRequest is queued through messageChan to trigger a context-start send.
@@ -55,15 +65,12 @@ type WebSocketConnection struct {
 	// Stored as a map so we can replay all of them on reconnect.
 	processContexts map[string]*processContextState
 
-	// Unacknowledged entity and interaction messages by hash
-	unacknowledgedObserved map[string]interface{}
-
-	// Seq-keyed queues for different message types
-	unacknowledgedObservations map[int]interface{}
-	unacknowledgedTimeseries   map[int]interface{}
-	unacknowledgedCumulative   map[int]interface{}
-	unacknowledgedTraceSpans   map[int]interface{}
-	unacknowledgedDbQueries    map[int]interface{}
+	// Everything sent and not acked yet, except contexts: those are started afresh on each connection.
+	// Entities and interactions are replayed first, so they come before the observations about them.
+	pendingObserved *pendingMessages
+	pending         *pendingMessages
+	droppedObserved int
+	droppedPending  int
 
 	messageChan chan interface{} // Buffered channel for sending messages
 }
@@ -82,32 +89,32 @@ type WebSocketConnectionOptions struct {
 
 // NewWebSocketConnection creates a new WebSocket connection
 func NewWebSocketConnection(organization, token string, opts WebSocketConnectionOptions) *WebSocketConnection {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	wsc := &WebSocketConnection{
-		organization:               organization,
-		token:                      token,
-		logger:                     opts.Logger,
-		onAuthorized:               opts.OnAuthorized,
-		onCustomMetricChange:       opts.OnCustomMetricChange,
-		shouldReconnect:            true,
-		ctx:                        ctx,
-		cancel:                     cancel,
-		ingestionID:                uuid.New().String(),
-		processContexts:            make(map[string]*processContextState),
-		unacknowledgedObserved:     make(map[string]interface{}),
-		unacknowledgedObservations: make(map[int]interface{}),
-		unacknowledgedTimeseries:   make(map[int]interface{}),
-		unacknowledgedCumulative:   make(map[int]interface{}),
-		unacknowledgedTraceSpans:   make(map[int]interface{}),
-		unacknowledgedDbQueries:    make(map[int]interface{}),
-		messageChan:                make(chan interface{}, 100),
-	}
+	wsc := newWebSocketConnection(organization, token, opts)
 
 	go wsc.connect()
 	go wsc.messageSender()
 
 	return wsc
+}
+
+// newWebSocketConnection builds the connection without starting it, for tests.
+func newWebSocketConnection(organization, token string, opts WebSocketConnectionOptions) *WebSocketConnection {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &WebSocketConnection{
+		organization:         organization,
+		token:                token,
+		logger:               opts.Logger,
+		onAuthorized:         opts.OnAuthorized,
+		onCustomMetricChange: opts.OnCustomMetricChange,
+		shouldReconnect:      true,
+		ctx:                  ctx,
+		cancel:               cancel,
+		ingestionID:          uuid.New().String(),
+		processContexts:      make(map[string]*processContextState),
+		pendingObserved:      newPendingMessages(maxPendingObserved, maxPendingObservedBytes),
+		pending:              newPendingMessages(maxPendingMessages, maxPendingBytes),
+		messageChan:          make(chan interface{}, 100),
+	}
 }
 
 // NextSeq returns the next sequence number (thread-safe)
@@ -236,89 +243,21 @@ func (wsc *WebSocketConnection) onMessage(data []byte) {
 			wsc.onAuthorized(&ack)
 		}
 
-		// Replay in order: all process contexts first, then entities, then data.
-		// Contexts are replayed with fresh seq/timestamp/ingestionID so they
-		// correctly identify the new connection session to the backend.
+		// Replay in order: all process contexts first, then entities and interactions not acked
+		// yet, then the rest, each oldest first. Contexts are replayed with fresh
+		// seq/timestamp/ingestionID so they correctly identify the new connection session to the
+		// backend.
 		wsc.sendAllContextStarts()
-
-		// Replay unacknowledged entities and interactions
-		wsc.mu.RLock()
-		observed := make([]interface{}, 0, len(wsc.unacknowledgedObserved))
-		for _, m := range wsc.unacknowledgedObserved {
-			observed = append(observed, m)
+		for _, data := range wsc.pendingObserved.snapshot() {
+			wsc.sendBytes(data)
 		}
-		// Collect all seq-keyed queues
-		observations := snapshotIntMap(wsc.unacknowledgedObservations)
-		timeseries := snapshotIntMap(wsc.unacknowledgedTimeseries)
-		cumulative := snapshotIntMap(wsc.unacknowledgedCumulative)
-		traceSpans := snapshotIntMap(wsc.unacknowledgedTraceSpans)
-		dbQueries := snapshotIntMap(wsc.unacknowledgedDbQueries)
-		wsc.mu.RUnlock()
-
-		for _, m := range observed {
-			wsc.sendRaw(m)
-		}
-		for _, m := range observations {
-			wsc.sendRaw(m)
-		}
-		for _, m := range timeseries {
-			wsc.sendRaw(m)
-		}
-		for _, m := range cumulative {
-			wsc.sendRaw(m)
-		}
-		for _, m := range traceSpans {
-			wsc.sendRaw(m)
-		}
-		for _, m := range dbQueries {
-			wsc.sendRaw(m)
+		for _, data := range wsc.pending.snapshot() {
+			wsc.sendBytes(data)
 		}
 
 	case "ack-observed":
 		if hash, ok := msg["hash"].(string); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedObserved, hash)
-			wsc.mu.Unlock()
-		}
-
-	case "ack-observations":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedObservations, int(seq))
-			wsc.mu.Unlock()
-		}
-
-	case "ack-context":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.log("Context acknowledged", "seq", int(seq))
-		}
-
-	case "ack-tracespans":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedTraceSpans, int(seq))
-			wsc.mu.Unlock()
-		}
-
-	case "ack-db-query":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedDbQueries, int(seq))
-			wsc.mu.Unlock()
-		}
-
-	case "ack-timeseries":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedTimeseries, int(seq))
-			wsc.mu.Unlock()
-		}
-
-	case "ack-cumulative":
-		if seq, ok := msg["seq"].(float64); ok {
-			wsc.mu.Lock()
-			delete(wsc.unacknowledgedCumulative, int(seq))
-			wsc.mu.Unlock()
+			wsc.pendingObserved.ack(hashKey(hash))
 		}
 
 	case "custom-metric-change":
@@ -329,6 +268,12 @@ func (wsc *WebSocketConnection) onMessage(data []byte) {
 		}
 		if wsc.onCustomMetricChange != nil {
 			wsc.onCustomMetricChange(change.CustomMetrics)
+		}
+
+	default:
+		// Every other ack names a seq; contexts are not kept, so acking one finds nothing.
+		if seq, ok := msg["seq"].(float64); ok {
+			wsc.pending.ack(seqKey(int(seq)))
 		}
 	}
 }
@@ -359,21 +304,25 @@ func (wsc *WebSocketConnection) sendAllContextStarts() {
 	}
 }
 
-// sendRaw marshals and writes a message directly to the WebSocket connection.
+// sendRaw marshals a message and writes it to the WebSocket connection.
+func (wsc *WebSocketConnection) sendRaw(message interface{}) {
+	data, err := json.Marshal(message)
+	if err != nil {
+		wsc.log("Error marshaling message", "error", err)
+		return
+	}
+	wsc.sendBytes(data)
+}
+
+// sendBytes writes an already marshaled message directly to the WebSocket connection.
 // wMu ensures only one goroutine writes at a time (gorilla websocket requires
 // a single concurrent writer).
-func (wsc *WebSocketConnection) sendRaw(message interface{}) {
+func (wsc *WebSocketConnection) sendBytes(data []byte) {
 	wsc.mu.RLock()
 	conn := wsc.conn
 	wsc.mu.RUnlock()
 
 	if conn == nil {
-		return
-	}
-
-	data, err := json.Marshal(message)
-	if err != nil {
-		wsc.log("Error marshaling message", "error", err)
 		return
 	}
 
@@ -400,8 +349,7 @@ func (wsc *WebSocketConnection) handleSendMessage(message interface{}) {
 	authorized := wsc.authorized
 	wsc.mu.RUnlock()
 
-	switch msg := message.(type) {
-	case *contextStartRequest:
+	if msg, ok := message.(*contextStartRequest); ok {
 		// Build the context-start message at processing time so it uses the
 		// current ingestionID (which changes on each reconnect).
 		wsc.mu.RLock()
@@ -421,90 +369,48 @@ func (wsc *WebSocketConnection) handleSendMessage(message interface{}) {
 			ServiceEntityHash: ctx.serviceEntityHash,
 			Resources:         ctx.resources,
 		}
-		// Context messages are not stored in an unacknowledged queue —
-		// replay regenerates them fresh from processContexts.
+		// Context messages are not kept until acked: replay regenerates them fresh from
+		// processContexts.
 		if authorized {
 			wsc.sendRaw(contextMsg)
 		}
+		return
+	}
 
-	case *NewObservedServiceMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
+	key := pendingKey(message)
+	if key == "" {
+		return
+	}
+	data, err := json.Marshal(message)
+	if err != nil {
+		wsc.log("Error marshaling message", "error", err)
+		return
+	}
+	if isHashKey(key) {
+		if dropped := wsc.pendingObserved.add(key, data); dropped > 0 {
+			wsc.droppedObserved += dropped
+			if isPowerOfTen(wsc.droppedObserved) {
+				wsc.log("Dropped unacknowledged entity or interaction messages: too many were waiting",
+					"droppedSoFar", wsc.droppedObserved, "maxMessages", maxPendingObserved, "maxBytes", maxPendingObservedBytes)
+			}
 		}
-	case *NewObservedHttpRouteMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *NewObservedDatabaseMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *NewObservedHttpServiceMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *NewObservedHttpRequestMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *NewObservedDatabaseConnectionMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObserved[msg.Hash] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *ObservationMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedObservations[msg.Seq] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *TraceSpansMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedTraceSpans[msg.Seq] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *DatabaseQueryMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedDbQueries[msg.Seq] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *TimeSeriesMetricsMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedTimeseries[msg.Seq] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
-		}
-	case *CumulativeMetricsMessage:
-		wsc.mu.Lock()
-		wsc.unacknowledgedCumulative[msg.Seq] = msg
-		wsc.mu.Unlock()
-		if authorized {
-			wsc.sendRaw(msg)
+	} else if dropped := wsc.pending.add(key, data); dropped > 0 {
+		wsc.droppedPending += dropped
+		if isPowerOfTen(wsc.droppedPending) {
+			wsc.log("Dropped unacknowledged messages: too many were waiting",
+				"droppedSoFar", wsc.droppedPending, "maxMessages", maxPendingMessages, "maxBytes", maxPendingBytes)
 		}
 	}
+	if authorized {
+		wsc.sendBytes(data)
+	}
+}
+
+// isPowerOfTen picks 1, 10, 100, ...: enough to notice drops, without a line per message during
+// an outage.
+func isPowerOfTen(n int) bool {
+	l := math.Log10(float64(n))
+	return l == math.Trunc(l)
 }
 
 // SendMessage queues a message to be sent to the server
@@ -535,13 +441,4 @@ func (wsc *WebSocketConnection) Close() error {
 func hrTimeNow() HrTime {
 	nanos := time.Now().UnixNano()
 	return HrTime{nanos / 1e9, nanos % 1e9}
-}
-
-// snapshotIntMap returns a slice of all values from a map[int]interface{}
-func snapshotIntMap(m map[int]interface{}) []interface{} {
-	result := make([]interface{}, 0, len(m))
-	for _, v := range m {
-		result = append(result, v)
-	}
-	return result
 }

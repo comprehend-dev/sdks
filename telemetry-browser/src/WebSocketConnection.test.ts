@@ -1,4 +1,4 @@
-import { WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection } from './WebSocketConnection';
 
 // Mock WebSocket
 class MockWebSocket {
@@ -151,8 +151,60 @@ describe('WebSocketConnection', () => {
         ws.simulateMessage({ type: 'ack-observed', hash: 'svc-hash' });
 
         // Verify it was removed from unacknowledged
-        const unack = (connection as any).unacknowledgedObserved;
-        expect(unack.has('svc-hash')).toBe(false);
+        expect((connection as any).pendingObserved.count).toBe(0);
+    });
+
+    it('replays entities first and does not let a flood of telemetry push them out', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        connection.sendMessage({ event: 'cumulative', seq: 1, data: [] });
+        connection.sendMessage({ event: 'new-entity', type: 'service', hash: 'svc', name: 'svc' } as any);
+        for (let seq = 2; seq <= MAX_PENDING_MESSAGES * 2; seq++) {
+            connection.sendMessage({ event: 'cumulative', seq, data: [] });
+        }
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const replayed = ws.sent.map(s => JSON.parse(s));
+        expect(replayed[0].hash).toBe('svc');
+        expect(replayed.length).toBe(1 + MAX_PENDING_MESSAGES);
+    });
+
+    it('keeps at most MAX_PENDING_OBSERVED entities and interactions, dropping the oldest', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        for (let i = 1; i <= MAX_PENDING_OBSERVED + 3; i++) {
+            connection.sendMessage({ event: 'new-entity', type: 'service', hash: `svc${i}`, name: 'svc' } as any);
+        }
+        expect(logMessages.some(m =>
+            m.startsWith('Dropped 1 unacknowledged entity or interaction message(s)'))).toBe(true);
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const hashes = ws.sent.map(s => JSON.parse(s).hash);
+        expect(hashes.length).toBe(MAX_PENDING_OBSERVED);
+        expect(hashes[0]).toBe('svc4');
+    });
+
+    it('keeps at most MAX_PENDING_MESSAGES while not authorized, dropping the oldest', () => {
+        const connection = new WebSocketConnection({ organization: 'test-org', token: 'test-token', logger: mockLogger });
+        jest.advanceTimersByTime(20);
+        const ws = (connection as any).ws as MockWebSocket;
+
+        for (let seq = 1; seq <= MAX_PENDING_MESSAGES + 3; seq++) {
+            connection.sendMessage({ event: 'cumulative', seq, data: [] });
+        }
+        expect(logMessages.some(m => m.startsWith('Dropped 1 unacknowledged message(s)'))).toBe(true);
+
+        ws.sent = [];
+        ws.simulateMessage({ type: 'ack-authorized', customMetrics: [] });
+        const seqs = ws.sent.map(s => JSON.parse(s).seq);
+        expect(seqs.length).toBe(MAX_PENDING_MESSAGES);
+        expect(seqs[0]).toBe(4);
     });
 
     it('should handle custom-metric-change', () => {

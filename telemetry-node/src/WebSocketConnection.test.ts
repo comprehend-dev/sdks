@@ -1,4 +1,4 @@
-import { WebSocketConnection } from './WebSocketConnection';
+import { MAX_PENDING_MESSAGES, MAX_PENDING_OBSERVED, WebSocketConnection } from './WebSocketConnection';
 import {
     InitMessage,
     NewObservedServiceMessage,
@@ -575,6 +575,61 @@ describe('WebSocketConnection', () => {
 
             mockSocket._triggerMessage(authAck());
             expect(mockSocket.send).toHaveBeenCalledWith(JSON.stringify(msg));
+        });
+
+        it('keeps at most MAX_PENDING_MESSAGES while not connected, dropping the oldest', () => {
+            const total = MAX_PENDING_MESSAGES + 5;
+            for (let seq = 1; seq <= total; seq++) {
+                connection.sendMessage({ event: 'cumulative', seq, data: [] });
+            }
+            expect(logMessages.some(m => m.startsWith('Dropped 1 unacknowledged message(s)'))).toBe(true);
+
+            mockSocket._triggerMessage(authAck());
+            const replayedSeqs = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).seq);
+            expect(replayedSeqs.length).toBe(MAX_PENDING_MESSAGES);
+            expect(replayedSeqs[0]).toBe(6);
+            expect(replayedSeqs[replayedSeqs.length - 1]).toBe(total);
+        });
+
+        it('replays entities and interactions before other messages, each in the order sent', () => {
+            const service = (hash: string): NewObservedServiceMessage =>
+                ({ event: 'new-entity', type: 'service', hash, name: hash });
+            connection.sendMessage(service('svc'));
+            connection.sendMessage({ event: 'cumulative', seq: 1, data: [] });
+            connection.sendMessage(service('svc2'));
+            connection.sendMessage({ event: 'cumulative', seq: 2, data: [] });
+
+            mockSocket._triggerMessage(authAck());
+            const replayed = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]));
+            expect(replayed.map(m => m.hash ?? m.seq)).toEqual(['svc', 'svc2', 1, 2]);
+        });
+
+        it('does not let a flood of telemetry push out an entity sent before it', () => {
+            const service: NewObservedServiceMessage = { event: 'new-entity', type: 'service', hash: 'svc', name: 'svc' };
+            connection.sendMessage(service);
+            for (let seq = 1; seq <= MAX_PENDING_MESSAGES * 2; seq++) {
+                connection.sendMessage({ event: 'cumulative', seq, data: [] });
+            }
+
+            mockSocket._triggerMessage(authAck());
+            const replayed = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]));
+            expect(replayed[0]).toEqual(service);
+            expect(replayed.length).toBe(1 + MAX_PENDING_MESSAGES);
+        });
+
+        it('keeps at most MAX_PENDING_OBSERVED entities and interactions, dropping the oldest', () => {
+            const total = MAX_PENDING_OBSERVED + 3;
+            for (let i = 1; i <= total; i++) {
+                const service: NewObservedServiceMessage = { event: 'new-entity', type: 'service', hash: `svc${i}`, name: 'svc' };
+                connection.sendMessage(service);
+            }
+            expect(logMessages.some(m =>
+                m.startsWith('Dropped 1 unacknowledged entity or interaction message(s)'))).toBe(true);
+
+            mockSocket._triggerMessage(authAck());
+            const replayedHashes = mockSocket.send.mock.calls.map(c => JSON.parse(c[0]).hash);
+            expect(replayedHashes.length).toBe(MAX_PENDING_OBSERVED);
+            expect(replayedHashes[0]).toBe('svc4');
         });
 
         it('should queue and replay cumulative messages', () => {
