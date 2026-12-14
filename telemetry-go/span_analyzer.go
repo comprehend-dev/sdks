@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/otelattrs"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -63,7 +63,7 @@ func ExtractServiceInfo(s sdktrace.ReadOnlySpan) *ServiceInfo {
 	}
 
 	namespace := getStringAttributeFromSet(attrs, "service.namespace")
-	environment := getStringAttributeFromSet(attrs, "deployment.environment")
+	environment := otelattrs.DeploymentEnvironment(attributeGetter(attrs))
 
 	idString := "service:" + name + ":" + namespace + ":" + environment
 	hash := hashIDString(idString)
@@ -156,7 +156,7 @@ func ExtractHTTPClientInfo(s sdktrace.ReadOnlySpan) *HTTPClientInfo {
 // ExtractDatabaseInfo extracts database information from a span
 func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	attrs := s.Attributes()
-	system := dbattrs.System(attributeGetter(attrs))
+	system := otelattrs.System(attributeGetter(attrs))
 	if system == "" {
 		return nil
 	}
@@ -197,7 +197,7 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	idString := "database:" + system + ":" + parsed.host + ":" + parsed.port + ":" + parsed.name
 	hash := hashIDString(idString)
 
-	statement := dbattrs.Statement(attributeGetter(attrs))
+	statement := otelattrs.Statement(attributeGetter(attrs))
 
 	return &DatabaseInfo{
 		System:    system,

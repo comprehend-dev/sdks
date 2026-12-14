@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
-	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/otelattrs"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -328,7 +328,7 @@ func (e *comprehendExporter) processSpan(span ptrace.Span, resourceAttrs pcommon
 		}
 	}
 
-	if dbattrs.System(pdataAttributeGetter(span.Attributes())) != "" {
+	if otelattrs.System(pdataAttributeGetter(span.Attributes())) != "" {
 		e.processDatabaseOperation(currentService, span)
 	}
 
@@ -616,7 +616,7 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 	e.mu.Unlock()
 
 	// For SQL databases, send raw query to server for analysis
-	if dbattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
+	if otelattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
 		attrs := span.Attributes()
 		duration := spanDurationToHrTime(span)
 		timestamp := spanStartTimeToHrTime(span)

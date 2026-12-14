@@ -1,9 +1,10 @@
-// Package dbattrs reads database span attributes under both the current
-// OpenTelemetry semantic conventions (db.system.name, db.query.text) and the
-// older ones (db.system, db.statement), which instrumentation still emits.
-package dbattrs
+// Package otelattrs reads span and resource attributes under both the current
+// OpenTelemetry semantic conventions (such as db.system.name, db.query.text and
+// deployment.environment.name) and the older ones (db.system, db.statement and
+// deployment.environment), which instrumentation still emits.
+package otelattrs
 
-// Getter returns the string value of a span attribute, or "" if it is absent.
+// Getter returns the string value of an attribute, or "" if it is absent.
 type Getter func(key string) string
 
 // renamedSystems maps db.system.name values that the current conventions
@@ -54,4 +55,13 @@ func Statement(get Getter) string {
 // whose queries are sent to comprehend.dev for analysis.
 func IsSQL(system string) bool {
 	return sqlSystems[system]
+}
+
+// DeploymentEnvironment returns the deployment environment of a resource,
+// preferring deployment.environment.name to deployment.environment.
+func DeploymentEnvironment(get Getter) string {
+	if env := get("deployment.environment.name"); env != "" {
+		return env
+	}
+	return get("deployment.environment")
 }

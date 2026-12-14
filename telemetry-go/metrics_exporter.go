@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/otelattrs"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -261,17 +262,16 @@ func (e *MetricsExporter) getServiceSubject(rm *metricdata.ResourceMetrics) stri
 		return ""
 	}
 	attrs := rm.Resource.Attributes()
-	var name, namespace, environment string
+	var name, namespace string
 	for _, kv := range attrs {
 		switch string(kv.Key) {
 		case "service.name":
 			name = kv.Value.AsString()
 		case "service.namespace":
 			namespace = kv.Value.AsString()
-		case "deployment.environment":
-			environment = kv.Value.AsString()
 		}
 	}
+	environment := otelattrs.DeploymentEnvironment(attributeGetter(attrs))
 	if name == "" {
 		return ""
 	}

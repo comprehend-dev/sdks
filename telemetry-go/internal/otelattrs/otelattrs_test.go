@@ -1,4 +1,4 @@
-package dbattrs
+package otelattrs
 
 import "testing"
 
@@ -60,6 +60,24 @@ func TestStatement(t *testing.T) {
 	}
 	for _, c := range cases {
 		if got := Statement(getter(c.attrs)); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDeploymentEnvironment(t *testing.T) {
+	cases := []struct {
+		name  string
+		attrs map[string]string
+		want  string
+	}{
+		{"older convention", map[string]string{"deployment.environment": "prod"}, "prod"},
+		{"current convention", map[string]string{"deployment.environment.name": "prod"}, "prod"},
+		{"current convention preferred", map[string]string{"deployment.environment.name": "prod", "deployment.environment": "staging"}, "prod"},
+		{"absent", map[string]string{}, ""},
+	}
+	for _, c := range cases {
+		if got := DeploymentEnvironment(getter(c.attrs)); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}

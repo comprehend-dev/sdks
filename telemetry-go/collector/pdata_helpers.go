@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
-	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/otelattrs"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -22,7 +22,7 @@ func extractServiceInfoFromPdata(resourceAttrs pcommon.Map) *telemetry.ServiceIn
 	}
 
 	namespace := getPdataStringAttributeFromMap(resourceAttrs, "service.namespace")
-	environment := getPdataStringAttributeFromMap(resourceAttrs, "deployment.environment")
+	environment := otelattrs.DeploymentEnvironment(pdataAttributeGetter(resourceAttrs))
 
 	idString := "service:" + name + ":" + namespace + ":" + environment
 	hash := hashIDString(idString)
@@ -72,7 +72,7 @@ func extractHTTPClientInfoFromPdata(span ptrace.Span) *telemetry.HTTPClientInfo 
 
 // extractDatabaseInfoFromPdata extracts database information from a pdata span
 func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
-	system := dbattrs.System(pdataAttributeGetter(span.Attributes()))
+	system := otelattrs.System(pdataAttributeGetter(span.Attributes()))
 	if system == "" {
 		return nil
 	}
@@ -113,7 +113,7 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 	idString := "database:" + system + ":" + host + ":" + port + ":" + name
 	hash := hashIDString(idString)
 
-	statement := dbattrs.Statement(pdataAttributeGetter(span.Attributes()))
+	statement := otelattrs.Statement(pdataAttributeGetter(span.Attributes()))
 
 	return &telemetry.DatabaseInfo{
 		System:    system,
@@ -326,8 +326,8 @@ func spanStartTimeToHrTime(span ptrace.Span) telemetry.HrTime {
 }
 
 // getPdataStringAttribute gets a string attribute from pdata attributes
-// pdataAttributeGetter adapts span attributes for reading by dbattrs.
-func pdataAttributeGetter(attrs pcommon.Map) dbattrs.Getter {
+// pdataAttributeGetter adapts span attributes for reading by otelattrs.
+func pdataAttributeGetter(attrs pcommon.Map) otelattrs.Getter {
 	return func(key string) string { return getPdataStringAttribute(attrs, key) }
 }
 
@@ -425,7 +425,7 @@ func getServiceSubjectFromPdataResource(resource pcommon.Resource) string {
 		return ""
 	}
 	namespace := getPdataStringAttributeFromMap(attrs, "service.namespace")
-	environment := getPdataStringAttributeFromMap(attrs, "deployment.environment")
+	environment := otelattrs.DeploymentEnvironment(pdataAttributeGetter(attrs))
 	idString := "service:" + name + ":" + namespace + ":" + environment
 	hash := sha256.Sum256([]byte(idString))
 	return hex.EncodeToString(hash[:])

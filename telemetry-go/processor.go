@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/otelattrs"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -121,7 +121,7 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		}
 	}
 
-	if dbattrs.System(attributeGetter(attrs)) != "" {
+	if otelattrs.System(attributeGetter(attrs)) != "" {
 		p.processDatabaseOperation(currentService, s)
 	}
 
@@ -412,7 +412,7 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 	p.mu.Unlock()
 
 	// For SQL databases, send raw query to server for analysis
-	if dbattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
+	if otelattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
 		attrs := s.Attributes()
 		duration := spanDurationToHrTime(s)
 		timestamp := spanStartTimeToHrTime(s)
@@ -631,8 +631,8 @@ func getStringAttribute(attrs []attribute.KeyValue, key string) string {
 	return ""
 }
 
-// attributeGetter adapts span attributes for reading by dbattrs.
-func attributeGetter(attrs []attribute.KeyValue) dbattrs.Getter {
+// attributeGetter adapts span attributes for reading by otelattrs.
+func attributeGetter(attrs []attribute.KeyValue) otelattrs.Getter {
 	return func(key string) string { return getStringAttribute(attrs, key) }
 }
 

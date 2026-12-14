@@ -3,6 +3,7 @@ package collector
 import (
 	"testing"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
@@ -57,5 +58,37 @@ func TestExtractDatabaseInfoFromPdata_CurrentSemconv(t *testing.T) {
 func TestExtractDatabaseInfoFromPdata_NoSystem(t *testing.T) {
 	if extractDatabaseInfoFromPdata(dbSpan(map[string]any{"db.query.text": "SELECT 1"})) != nil {
 		t.Error("expected nil without db.system.name or db.system")
+	}
+}
+
+func TestServiceIdentityFromPdata_CurrentSemconvEnvironment(t *testing.T) {
+	resourceWith := func(attrs map[string]any) pcommon.Resource {
+		res := pcommon.NewResource()
+		if err := res.Attributes().FromRaw(attrs); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	older := resourceWith(map[string]any{
+		"service.name": "svc", "service.namespace": "ns", "deployment.environment": "prod",
+	})
+	current := resourceWith(map[string]any{
+		"service.name": "svc", "service.namespace": "ns",
+		"deployment.environment.name": "prod", "deployment.environment": "staging",
+	})
+
+	olderInfo := extractServiceInfoFromPdata(older.Attributes())
+	currentInfo := extractServiceInfoFromPdata(current.Attributes())
+	if currentInfo == nil || olderInfo == nil {
+		t.Fatal("expected non-nil ServiceInfo")
+	}
+	if currentInfo.Environment != "prod" {
+		t.Errorf("Environment: got %q, want prod", currentInfo.Environment)
+	}
+	if currentInfo.Hash != olderInfo.Hash {
+		t.Error("expected the same service identity as the older deployment.environment gives")
+	}
+	if getServiceSubjectFromPdataResource(current) != currentInfo.Hash {
+		t.Error("expected metrics to be attributed to the same service as spans")
 	}
 }

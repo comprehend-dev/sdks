@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -31,6 +32,31 @@ func TestExtractServiceInfo_Basic(t *testing.T) {
 	}
 	if len(info.Hash) != 64 {
 		t.Errorf("Hash length: got %d, want 64", len(info.Hash))
+	}
+}
+
+func TestExtractServiceInfo_CurrentSemconvEnvironment(t *testing.T) {
+	serviceInfo := func(res *resource.Resource) *ServiceInfo {
+		tp, cap := newTestTP(res)
+		return ExtractServiceInfo(makeSpan(tp, cap, "op", trace.SpanKindInternal))
+	}
+	older := serviceInfo(testResource("my-service", "production", "prod"))
+
+	res := resource.NewSchemaless(
+		attribute.String("service.name", "my-service"),
+		attribute.String("service.namespace", "production"),
+		attribute.String("deployment.environment.name", "prod"),
+		attribute.String("deployment.environment", "staging"),
+	)
+	current := serviceInfo(res)
+	if current == nil || older == nil {
+		t.Fatal("expected non-nil ServiceInfo")
+	}
+	if current.Environment != "prod" {
+		t.Errorf("Environment: got %q, want prod", current.Environment)
+	}
+	if current.Hash != older.Hash {
+		t.Error("expected the same service identity as the older deployment.environment gives")
 	}
 }
 

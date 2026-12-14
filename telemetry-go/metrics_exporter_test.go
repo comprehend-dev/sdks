@@ -75,6 +75,26 @@ func svcResource(name string) *resource.Resource {
 	return res
 }
 
+func TestMetricsExporter_ServiceSubject_CurrentSemconvEnvironment(t *testing.T) {
+	conn := newTestConnection()
+	defer conn.Close()
+	e := newMetricsExporter(conn)
+
+	subject := func(attrs ...attribute.KeyValue) string {
+		return e.getServiceSubject(&metricdata.ResourceMetrics{Resource: resource.NewSchemaless(attrs...)})
+	}
+	older := subject(attribute.String("service.name", "my-svc"), attribute.String("service.namespace", "ns"),
+		attribute.String("deployment.environment", "prod"))
+	current := subject(attribute.String("service.name", "my-svc"), attribute.String("service.namespace", "ns"),
+		attribute.String("deployment.environment.name", "prod"))
+	if older == "" || current != older {
+		t.Errorf("expected the same subject for both attribute names, got %q and %q", older, current)
+	}
+	if current == subject(attribute.String("service.name", "my-svc"), attribute.String("service.namespace", "ns")) {
+		t.Error("expected the environment to be part of the subject")
+	}
+}
+
 // --- Known gauge metrics ---
 
 func TestMetricsExporter_KnownGauge_Goroutines(t *testing.T) {
