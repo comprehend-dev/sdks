@@ -1,10 +1,13 @@
 """Tests for reading attributes under current and older semantic conventions."""
 from comprehend_telemetry._semconv import (
+    HTTP_REQUEST_METHOD,
+    HTTP_RESPONSE_STATUS_CODE,
     RENAMED_DB_SYSTEMS,
     SQL_DB_SYSTEMS,
     db_statement,
     db_system,
     deployment_environment,
+    renamed,
 )
 
 
@@ -61,3 +64,22 @@ class TestDeploymentEnvironment:
     def test_absent_or_empty(self):
         assert deployment_environment({}) is None
         assert deployment_environment({'deployment.environment': ''}) is None
+
+
+
+class TestRenamed:
+    def test_older_name(self):
+        assert renamed({'http.method': 'GET'}, HTTP_REQUEST_METHOD) == 'GET'
+
+    def test_current_name(self):
+        assert renamed({'http.request.method': 'POST'}, HTTP_REQUEST_METHOD) == 'POST'
+
+    def test_current_name_preferred(self):
+        assert renamed({'http.request.method': 'POST', 'http.method': 'GET'}, HTTP_REQUEST_METHOD) == 'POST'
+
+    def test_keeps_the_value_type(self):
+        assert renamed({'http.response.status_code': 404}, HTTP_RESPONSE_STATUS_CODE) == 404
+
+    def test_absent_or_empty(self):
+        assert renamed({}, HTTP_REQUEST_METHOD) is None
+        assert renamed({'http.request.method': '', 'http.method': 'GET'}, HTTP_REQUEST_METHOD) == 'GET'

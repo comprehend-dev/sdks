@@ -1,7 +1,7 @@
 """Reading of span and resource attributes under both the current OpenTelemetry
 semantic conventions and the older ones, which instrumentation still emits."""
 
-from typing import Any, Mapping, Optional, Set
+from typing import Any, Mapping, NamedTuple, Optional, Set
 
 # db.system.name values that the current conventions renamed, mapped back to
 # their older db.system values. Reporting one name per database keeps its
@@ -51,3 +51,31 @@ def deployment_environment(attrs: Mapping[str, Any]) -> Optional[str]:
     """The deployment environment of a resource, preferring
     deployment.environment.name to deployment.environment."""
     return _first(attrs, 'deployment.environment.name', 'deployment.environment')
+
+
+class Renamed(NamedTuple):
+    """An attribute that the current conventions renamed: current is read first, then older,
+    which instrumentation that predates the rename still emits."""
+    current: str
+    older: str
+
+
+# HTTP attributes renamed by the stable HTTP semantic conventions.
+HTTP_REQUEST_METHOD = Renamed('http.request.method', 'http.method')
+HTTP_RESPONSE_STATUS_CODE = Renamed('http.response.status_code', 'http.status_code')
+URL_FULL = Renamed('url.full', 'http.url')
+URL_PATH = Renamed('url.path', 'http.target')
+NETWORK_PROTOCOL_VERSION = Renamed('network.protocol.version', 'http.flavor')
+USER_AGENT_ORIGINAL = Renamed('user_agent.original', 'http.user_agent')
+HTTP_REQUEST_BODY_SIZE = Renamed('http.request.body.size', 'http.request_content_length')
+HTTP_RESPONSE_BODY_SIZE = Renamed('http.response.body.size', 'http.response_content_length')
+
+
+def renamed(attrs: Mapping[str, Any], attribute: Renamed) -> Any:
+    """The value of a renamed attribute, preferring its current name; None if it has neither
+    name (an empty string counts as absent)."""
+    for key in attribute:
+        value = attrs.get(key)
+        if value is not None and value != '':
+            return value
+    return None

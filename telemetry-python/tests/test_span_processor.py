@@ -190,6 +190,37 @@ class TestComprehendDevSpanProcessor:
         assert obs.spanId != ''
         assert obs.traceId != ''
 
+    def test_http_server_span_current_semconv(self):
+        # The attributes instrumentation emits under the stable HTTP conventions
+        processor = self._create_processor()
+        processor.on_end(create_mock_span(
+            kind=SpanKind.SERVER,
+            attributes={
+                'http.route': '/api/users/{id}',
+                'http.request.method': 'GET',
+                'url.path': '/api/users/123',
+                'http.response.status_code': 200,
+                'network.protocol.version': '1.1',
+                'user_agent.original': 'test-agent',
+                'http.request.body.size': 12,
+                'http.response.body.size': 34,
+            }
+        ))
+
+        route_msgs = self._msgs_of_type('new-entity', 'http-route')
+        assert len(route_msgs) == 1
+        assert route_msgs[0].method == 'GET'
+        assert route_msgs[0].route == '/api/users/{id}'
+
+        obs = [m for m in self.sent_messages if hasattr(m, 'observations')][0].observations[0]
+        assert isinstance(obs, HttpServerObservation)
+        assert obs.path == '/api/users/123'
+        assert obs.status == 200
+        assert obs.httpVersion == '1.1'
+        assert obs.userAgent == 'test-agent'
+        assert obs.requestBytes == 12
+        assert obs.responseBytes == 34
+
     def test_http_server_span_trace_ids(self):
         processor = self._create_processor()
         span = create_mock_span(
@@ -232,6 +263,31 @@ class TestComprehendDevSpanProcessor:
         trace_msgs = self._msgs_of_type('tracespans')
         ts = trace_msgs[0].data[0]
         assert ts.parent == ''
+
+    def test_http_client_span_current_semconv(self):
+        processor = self._create_processor()
+        processor.on_end(create_mock_span(
+            kind=SpanKind.CLIENT,
+            attributes={
+                'url.full': 'https://api.external.com:8443/v1/data?page=2',
+                'http.request.method': 'POST',
+                'http.response.status_code': 201,
+                'network.protocol.version': '2',
+            }
+        ))
+
+        http_service_msgs = self._msgs_of_type('new-entity', 'http-service')
+        assert len(http_service_msgs) == 1
+        assert http_service_msgs[0].host == 'api.external.com'
+        assert http_service_msgs[0].port == 8443
+        assert len(self._msgs_of_type('new-interaction', 'http-request')) == 1
+
+        obs = [m for m in self.sent_messages if hasattr(m, 'observations')][0].observations[0]
+        assert isinstance(obs, HttpClientObservation)
+        assert obs.method == 'POST'
+        assert obs.path == '/v1/data'
+        assert obs.status == 201
+        assert obs.httpVersion == '2'
 
     def test_http_client_span(self):
         processor = self._create_processor()

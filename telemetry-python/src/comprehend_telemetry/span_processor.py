@@ -1,7 +1,7 @@
 """ComprehendDev span processor for OpenTelemetry Python SDK (V2)."""
 
 import hashlib
-from typing import Dict, List, Optional, Callable, Union
+from typing import Any, Dict, List, Optional, Callable, Union
 from urllib.parse import urlparse
 from dataclasses import dataclass
 
@@ -9,7 +9,21 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.trace import Context, SpanKind, StatusCode
 
 from .websocket_connection import WebSocketConnection
-from ._semconv import SQL_DB_SYSTEMS, db_statement, db_system, deployment_environment
+from ._semconv import (
+    HTTP_REQUEST_BODY_SIZE,
+    HTTP_REQUEST_METHOD,
+    HTTP_RESPONSE_BODY_SIZE,
+    HTTP_RESPONSE_STATUS_CODE,
+    NETWORK_PROTOCOL_VERSION,
+    SQL_DB_SYSTEMS,
+    URL_FULL,
+    URL_PATH,
+    USER_AGENT_ORIGINAL,
+    db_statement,
+    db_system,
+    deployment_environment,
+    renamed,
+)
 from .wire_protocol import (
     AttributeType,
     CustomMetricSpecification,
@@ -74,6 +88,14 @@ class ObservedHttpRequest:
 class ObservedDatabaseConnection:
     hash: str
     user: Optional[str]
+
+
+def _optional_str(value: Any) -> Optional[str]:
+    return str(value) if value else None
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    return int(value) if value else None
 
 
 def hash_id_string(id_string: str) -> str:
@@ -241,19 +263,21 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         attrs = span.attributes
 
         if span.kind == SpanKind.SERVER:
-            if attrs.get('http.route') and attrs.get('http.method'):
+            method = renamed(attrs, HTTP_REQUEST_METHOD)
+            if attrs.get('http.route') and method:
                 self._process_http_route(
                     current_service,
                     str(attrs['http.route']),
-                    str(attrs['http.method']),
+                    str(method),
                     span
                 )
 
         elif span.kind == SpanKind.CLIENT:
-            if attrs.get('http.url'):
+            url = renamed(attrs, URL_FULL)
+            if url:
                 self._process_http_request(
                     current_service,
-                    str(attrs['http.url']),
+                    str(url),
                     span
                 )
 
@@ -350,29 +374,30 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         attrs = span.attributes
         path = '/'
 
-        if attrs.get('http.target'):
+        target = renamed(attrs, URL_PATH)
+        full_url = renamed(attrs, URL_FULL)
+        if target:
             try:
-                target = str(attrs['http.target'])
+                target = str(target)
                 from urllib.parse import urljoin
                 full_url = urljoin('http://placeholder', target)
                 parsed = urlparse(full_url)
                 path = parsed.path
             except Exception:
                 path = '/'
-        elif attrs.get('http.url'):
+        elif full_url:
             try:
-                url = str(attrs['http.url'])
-                parsed = urlparse(url)
+                parsed = urlparse(str(full_url))
                 path = parsed.path or '/'
             except Exception:
                 path = '/'
 
-        status = int(attrs.get('http.status_code', 0))
+        status = int(renamed(attrs, HTTP_RESPONSE_STATUS_CODE) or 0)
         duration_ns = span.end_time - span.start_time if span.end_time else 0
-        http_version = str(attrs['http.flavor']) if attrs.get('http.flavor') else None
-        user_agent = str(attrs['http.user_agent']) if attrs.get('http.user_agent') else None
-        request_bytes = int(attrs['http.request_content_length']) if attrs.get('http.request_content_length') else None
-        response_bytes = int(attrs['http.response_content_length']) if attrs.get('http.response_content_length') else None
+        http_version = _optional_str(renamed(attrs, NETWORK_PROTOCOL_VERSION))
+        user_agent = _optional_str(renamed(attrs, USER_AGENT_ORIGINAL))
+        request_bytes = _optional_int(renamed(attrs, HTTP_REQUEST_BODY_SIZE))
+        response_bytes = _optional_int(renamed(attrs, HTTP_RESPONSE_BODY_SIZE))
 
         error_info = extract_error_info(span)
         span_ctx = get_span_context(span)
@@ -477,15 +502,15 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         attrs = span.attributes
         path = parsed.path or '/'
-        method = str(attrs.get('http.method', ''))
+        method = str(renamed(attrs, HTTP_REQUEST_METHOD) or '')
         if not method:
             return
 
-        status = int(attrs['http.status_code']) if attrs.get('http.status_code') else None
+        status = _optional_int(renamed(attrs, HTTP_RESPONSE_STATUS_CODE))
         duration_ns = span.end_time - span.start_time if span.end_time else 0
-        http_version = str(attrs['http.flavor']) if attrs.get('http.flavor') else None
-        request_bytes = int(attrs['http.request_content_length']) if attrs.get('http.request_content_length') else None
-        response_bytes = int(attrs['http.response_content_length']) if attrs.get('http.response_content_length') else None
+        http_version = _optional_str(renamed(attrs, NETWORK_PROTOCOL_VERSION))
+        request_bytes = _optional_int(renamed(attrs, HTTP_REQUEST_BODY_SIZE))
+        response_bytes = _optional_int(renamed(attrs, HTTP_RESPONSE_BODY_SIZE))
 
         error_info = extract_error_info(span)
         span_ctx = get_span_context(span)
