@@ -1,7 +1,7 @@
 """ComprehendDev span processor for OpenTelemetry Python SDK (V2)."""
 
 import hashlib
-from typing import Dict, List, Optional, Callable, Union, Set
+from typing import Dict, List, Optional, Callable, Union
 from urllib.parse import urlparse
 from dataclasses import dataclass
 
@@ -9,6 +9,7 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.trace import Context, SpanKind, StatusCode
 
 from .websocket_connection import WebSocketConnection
+from ._semconv import SQL_DB_SYSTEMS, db_statement, db_system, deployment_environment
 from .wire_protocol import (
     AttributeType,
     CustomMetricSpecification,
@@ -73,12 +74,6 @@ class ObservedHttpRequest:
 class ObservedDatabaseConnection:
     hash: str
     user: Optional[str]
-
-
-SQL_DB_SYSTEMS: Set[str] = {
-    'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
-    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum', 'clickhouse'
-}
 
 
 def hash_id_string(id_string: str) -> str:
@@ -262,7 +257,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
                     span
                 )
 
-        if attrs.get('db.system'):
+        if db_system(attrs):
             self._process_database_operation(current_service, span)
 
         # Report trace span for every span
@@ -279,7 +274,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
 
         name = str(name)
         namespace = str(res_attrs['service.namespace']) if res_attrs.get('service.namespace') else None
-        environment = str(res_attrs['deployment.environment']) if res_attrs.get('deployment.environment') else None
+        environment = deployment_environment(res_attrs)
 
         for existing in self.observed_services:
             if (existing.name == name and
@@ -533,7 +528,7 @@ class ComprehendDevSpanProcessor(SpanProcessor):
         span: ReadableSpan
     ) -> None:
         attrs = span.attributes
-        system = str(attrs['db.system'])
+        system = db_system(attrs) or ''
 
         raw_connection = str(attrs['db.connection_string']) if attrs.get('db.connection_string') else None
         if raw_connection:
@@ -613,8 +608,8 @@ class ComprehendDevSpanProcessor(SpanProcessor):
             self._ingest_message(message)
 
         # For SQL databases, send raw query to server for analysis (V2: no client-side SQL analysis)
-        if system in SQL_DB_SYSTEMS and attrs.get('db.statement'):
-            statement = str(attrs['db.statement'])
+        statement = db_statement(attrs)
+        if system in SQL_DB_SYSTEMS and statement:
             duration_ns = span.end_time - span.start_time if span.end_time else 0
             returned_rows = (
                 int(attrs['db.response.returned_rows']) if attrs.get('db.response.returned_rows') else

@@ -22,6 +22,7 @@ from opentelemetry.sdk.metrics import (
     UpDownCounter,
 )
 
+from ._semconv import deployment_environment
 from .websocket_connection import WebSocketConnection
 from .wire_protocol import (
     AttributeType,
@@ -185,7 +186,7 @@ class ComprehendMetricsExporter(MetricExporter):
         if not name:
             return None
         namespace = attrs.get('service.namespace', '')
-        environment = attrs.get('deployment.environment', '')
+        environment = deployment_environment(attrs) or ''
         id_string = f"service:{name}:{namespace}:{environment}"
         return hashlib.sha256(id_string.encode('utf-8')).hexdigest()
 

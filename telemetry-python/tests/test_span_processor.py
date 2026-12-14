@@ -114,6 +114,18 @@ class TestComprehendDevSpanProcessor:
         assert service_msgs[0].namespace == 'production'
         assert service_msgs[0].environment == 'prod'
 
+    def test_service_discovery_current_semconv_environment(self):
+        processor = self._create_processor()
+        processor.on_end(create_mock_span(resource_attributes={
+            'service.name': 'my-api',
+            'deployment.environment.name': 'prod',
+            'deployment.environment': 'staging',
+        }))
+
+        service_msgs = self._msgs_of_type('new-entity', 'service')
+        assert len(service_msgs) == 1
+        assert service_msgs[0].environment == 'prod'
+
     def test_service_discovery_sets_process_context(self):
         processor = self._create_processor()
         span = create_mock_span(
@@ -280,6 +292,47 @@ class TestComprehendDevSpanProcessor:
         assert dbq_msgs[0].traceId is not None
         assert dbq_msgs[0].spanId is not None
         assert dbq_msgs[0].returnedRows == 1
+
+    def test_database_operation_current_semconv_sends_db_query_message(self):
+        processor = self._create_processor()
+        span = create_mock_span(
+            attributes={
+                'db.system.name': 'postgresql',
+                'db.query.text': 'SELECT * FROM users WHERE id = $1',
+                'db.namespace': 'myapp',
+                'server.address': 'db.example.com',
+                'server.port': 5432,
+            }
+        )
+        processor.on_end(span)
+
+        db_msgs = self._msgs_of_type('new-entity', 'database')
+        assert len(db_msgs) == 1
+        assert db_msgs[0].system == 'postgresql'
+        assert db_msgs[0].host == 'db.example.com'
+        assert db_msgs[0].name == 'myapp'
+
+        dbq_msgs = self._msgs_of_type('db-query')
+        assert len(dbq_msgs) == 1
+        assert dbq_msgs[0].query == 'SELECT * FROM users WHERE id = $1'
+
+    def test_database_renamed_system_keeps_older_identity(self):
+        older = self._create_processor()
+        older.on_end(create_mock_span(attributes={
+            'db.system': 'mssql', 'db.statement': 'SELECT 1', 'server.address': 'sql.host',
+        }))
+        older_hash = self._msgs_of_type('new-entity', 'database')[0].hash
+
+        self.sent_messages.clear()
+        current = self._create_processor()
+        current.on_end(create_mock_span(attributes={
+            'db.system.name': 'microsoft.sql_server', 'db.query.text': 'SELECT 1', 'server.address': 'sql.host',
+        }))
+        db_msgs = self._msgs_of_type('new-entity', 'database')
+        assert len(db_msgs) == 1
+        assert db_msgs[0].system == 'mssql'
+        assert db_msgs[0].hash == older_hash
+        assert len(self._msgs_of_type('db-query')) == 1
 
     def test_database_connection_string_is_not_sent(self):
         processor = self._create_processor()

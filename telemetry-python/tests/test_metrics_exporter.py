@@ -126,6 +126,19 @@ class TestComprehendMetricsExporter:
         exporter.export(data)
         assert len(self.sent_messages) == 0
 
+    def test_service_subject_same_for_current_and_older_environment_attribute(self):
+        exporter = ComprehendMetricsExporter(self.mock_connection)
+
+        def subject(resource_attributes):
+            resource_metrics = Mock()
+            resource_metrics.resource.attributes = resource_attributes
+            return exporter._get_service_subject(resource_metrics)
+
+        older = subject({'service.name': 'svc', 'service.namespace': 'ns', 'deployment.environment': 'prod'})
+        current = subject({'service.name': 'svc', 'service.namespace': 'ns', 'deployment.environment.name': 'prod'})
+        assert older == current
+        assert current != subject({'service.name': 'svc', 'service.namespace': 'ns'})
+
     def test_no_service_name_returns_no_subject(self):
         exporter = ComprehendMetricsExporter(self.mock_connection)
         dp = make_data_point(value=0.5)
