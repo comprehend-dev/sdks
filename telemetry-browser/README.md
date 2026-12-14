@@ -1,9 +1,9 @@
 # @comprehend/telemetry-browser
 
-Integration of comprehend.dev in browser environments, for both architectural
+Integration of [comprehend.dev](https://comprehend.dev/) in browser environments, for both architectural
 and product metrics. This builds upon OpenTelemetry for what it provides, and
-adds some additinal mechanisms for what isn't yet standardized or doesn't fit
-naturally with OpenTelmetry.
+adds some additional mechanisms for what isn't yet standardized or doesn't fit
+naturally with OpenTelemetry.
 
 Functionality includes automatic collection of network request telemetry data,
 collection of custom metrics (configured on comprehend.dev), view tracking,
@@ -22,6 +22,12 @@ npm install @comprehend/telemetry-browser
 npm install @opentelemetry/api @opentelemetry/sdk-trace-web @opentelemetry/core @opentelemetry/sdk-metrics
 ```
 
+The Quick Start below also uses OpenTelemetry's browser auto-instrumentation:
+
+```bash
+npm install @opentelemetry/instrumentation @opentelemetry/auto-instrumentations-web
+```
+
 ## Quick Start
 
 ```typescript
@@ -34,7 +40,7 @@ import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk
 // Initialize the SDK
 const sdk = new ComprehendSDK({
     organization: 'your-org-name',
-    token: 'your-api-token',
+    token: 'your-sdk-token',
     serviceName: 'web-frontend',
     // serviceNamespace: 'production',  // Optional
     // environment: 'prod',             // Optional
@@ -81,7 +87,7 @@ You can optionally provide a `viewAttributes` function to extract structured dat
 ```typescript
 const sdk = new ComprehendSDK({
     organization: 'your-org-name',
-    token: 'your-api-token',
+    token: 'your-sdk-token',
     serviceName: 'web-frontend',
     viewAttributes: (url) => {
         const path = new URL(url).pathname;
@@ -104,7 +110,7 @@ The SDK sends the page URL with the application context and every view. If your 
 ```typescript
 const sdk = new ComprehendSDK({
     organization: 'your-org-name',
-    token: 'your-api-token',
+    token: 'your-sdk-token',
     serviceName: 'web-frontend',
     redactUrl: (url) => {
         const parsed = new URL(url);
@@ -172,7 +178,7 @@ The SDK automatically collects browser attributes per OpenTelemetry semantic con
 ```typescript
 const sdk = new ComprehendSDK({
     organization: string;          // Your comprehend.dev organization name
-    token: string;                 // Your API token
+    token: string;                 // Your comprehend.dev SDK token
     serviceName: string;           // Name for your browser application
     serviceNamespace?: string;     // Optional service namespace
     environment?: string;          // Optional deployment environment
@@ -219,10 +225,12 @@ This package supports modern browsers with:
 - `crypto.randomUUID()` support
 - Fetch API and XMLHttpRequest
 
-## Security
+## Security and Privacy
 
-- Only architectural patterns and performance metrics are collected
-- No application data or personal information is transmitted
+- Request and response bodies are not collected; for outgoing requests, only the protocol, host and port of the URL identify the service called
+- Page URLs are sent with views, so use [`redactUrl`](#url-redaction) to strip anything sensitive they may carry
+- Error messages and stack traces from failed spans are sent, as are span attributes that custom metrics configured on comprehend.dev select
+- Attributes you supply (via `viewAttributes` or `startUserFlow`) are sent as given, so keep personal data out of them
 
 ## TypeScript Support
 
@@ -234,4 +242,8 @@ LicenseRef-Proprietary-Audit
 
 ## Support
 
-For support and questions, visit [comprehend.dev](https://comprehend.dev) or check the documentation.
+For documentation, support and questions, visit [comprehend.dev](https://comprehend.dev/).
+
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for development setup and release instructions.
