@@ -12,7 +12,7 @@ This directory contains a complete example of using the OpenTelemetry Collector 
 
 ### 1. Set up your comprehend.dev token
 
-Create a `key` file with your ingestion token:
+Create a `key` file with your comprehend.dev SDK token:
 
 ```bash
 # Copy the example file
@@ -219,6 +219,6 @@ test-ot-collector/
 
 ## Learn More
 
-- [comprehend.dev Documentation](https://comprehend.dev)
+- [comprehend.dev Documentation](https://comprehend.dev/)
 - [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/)
 - [OTLP Specification](https://opentelemetry.io/docs/specs/otlp/)
