@@ -41,14 +41,17 @@ go mod init test
 go get github.com/comprehend-dev/sdks/telemetry-go@v1.0.1
 ```
 
-### 4. Check Documentation
+### 4. Check the pkg.go.dev Page
 
-Within a few minutes, documentation should appear at:
+Within a few minutes, the module should appear at:
 ```
 https://pkg.go.dev/github.com/comprehend-dev/sdks/telemetry-go@v1.0.1
 ```
 
-You can trigger indexing by visiting that URL.
+You can trigger indexing by visiting that URL. pkg.go.dev only displays the API documentation of
+modules under licenses it recognizes as redistributable, which does not include the Business
+Source License, so expect the page to say the documentation is not displayed; the README on
+GitHub is the documentation users see.
 
 ## Common Commands
 

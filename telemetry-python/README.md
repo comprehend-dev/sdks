@@ -221,3 +221,11 @@ Works with any Python framework that supports OpenTelemetry auto-instrumentation
 ## Development
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for development setup and release instructions.
+
+## License
+
+This SDK is source available under the [Business Source License 1.1](LICENSE): you may read,
+build, modify and redistribute it, and you may use it in production under the Additional Use Grant,
+which covers everything except feeding collected data to a product or service competing with
+comprehend.dev. Four years after a version is published, that version becomes available under the
+Apache License, Version 2.0.

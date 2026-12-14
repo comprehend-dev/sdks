@@ -22,7 +22,7 @@
     "comprehend"
   ],
   "author": "Comprehend.dev AB",
-  "license": "LicenseRef-Proprietary-Audit",
+  "license": "BUSL-1.1",
   "private": false,
   "dependencies": {
     "@noble/hashes": "^1.8.0",

@@ -7,7 +7,7 @@ name = "comprehend-telemetry"
 version = "1.0.0"
 description = "Integration of comprehend.dev with OpenTelemetry in Python"
 readme = "README.md"
-license = {text = "LicenseRef-Proprietary-Audit"}
+license = {text = "BUSL-1.1"}
 authors = [
     {name = "comprehend.dev AB"}
 ]

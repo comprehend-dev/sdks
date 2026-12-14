@@ -590,6 +590,16 @@ go test -cover ./...
 
 ---
 
+## License
+
+This SDK, including the Collector Exporter, is source available under the [Business Source License 1.1](LICENSE): you may read,
+build, modify and redistribute it, and you may use it in production under the Additional Use Grant,
+which covers everything except feeding collected data to a product or service competing with
+comprehend.dev. Four years after a version is published, that version becomes available under the
+Apache License, Version 2.0.
+
+---
+
 ## Support
 
 For questions or issues:
