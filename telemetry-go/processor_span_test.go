@@ -273,6 +273,49 @@ func TestProcessorDatabase_SQL_SendsQueryMessage(t *testing.T) {
 	}
 }
 
+func TestProcessorDatabase_CurrentSemconv_SendsQueryMessage(t *testing.T) {
+	env := newTestEnv("svc", "", "")
+	defer env.close()
+
+	makeSpan(env.tp, env.cap, "SELECT", trace.SpanKindClient,
+		attribute.String("db.system.name", "postgresql"),
+		attribute.String("db.query.text", "SELECT * FROM users WHERE id = $1"),
+		attribute.String("server.address", "db.host"),
+		attribute.Int64("server.port", 5432),
+		attribute.String("db.namespace", "mydb"),
+	)
+	drainMessages()
+
+	if countDbQueries(env.conn) == 0 {
+		t.Fatal("expected DatabaseQueryMessage for SQL database using current semantic conventions")
+	}
+	if q := firstDbQuery(env.conn); q.Query != "SELECT * FROM users WHERE id = $1" {
+		t.Errorf("Query: got %q", q.Query)
+	}
+	if getObservedEntity(env.conn, hashIDString("database:postgresql:db.host:5432:mydb")) == nil {
+		t.Error("expected database entity to be discovered")
+	}
+}
+
+func TestProcessorDatabase_RenamedSystem_KeepsOlderIdentity(t *testing.T) {
+	env := newTestEnv("svc", "", "")
+	defer env.close()
+
+	makeSpan(env.tp, env.cap, "SELECT", trace.SpanKindClient,
+		attribute.String("db.system.name", "microsoft.sql_server"),
+		attribute.String("db.query.text", "SELECT 1"),
+		attribute.String("server.address", "sql.host"),
+	)
+	drainMessages()
+
+	if getObservedEntity(env.conn, hashIDString("database:mssql:sql.host::")) == nil {
+		t.Error("expected microsoft.sql_server to be identified as mssql")
+	}
+	if countDbQueries(env.conn) == 0 {
+		t.Error("expected DatabaseQueryMessage for microsoft.sql_server")
+	}
+}
+
 func TestProcessorDatabase_NoSQL_NoQueryMessage(t *testing.T) {
 	env := newTestEnv("svc", "", "")
 	defer env.close()

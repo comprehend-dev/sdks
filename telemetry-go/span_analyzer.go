@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -155,7 +156,7 @@ func ExtractHTTPClientInfo(s sdktrace.ReadOnlySpan) *HTTPClientInfo {
 // ExtractDatabaseInfo extracts database information from a span
 func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	attrs := s.Attributes()
-	system := getStringAttribute(attrs, "db.system")
+	system := dbattrs.System(attributeGetter(attrs))
 	if system == "" {
 		return nil
 	}
@@ -196,7 +197,7 @@ func ExtractDatabaseInfo(s sdktrace.ReadOnlySpan) *DatabaseInfo {
 	idString := "database:" + system + ":" + parsed.host + ":" + parsed.port + ":" + parsed.name
 	hash := hashIDString(idString)
 
-	statement := getStringAttribute(attrs, "db.statement")
+	statement := dbattrs.Statement(attributeGetter(attrs))
 
 	return &DatabaseInfo{
 		System:    system,

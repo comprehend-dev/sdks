@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -71,7 +72,7 @@ func extractHTTPClientInfoFromPdata(span ptrace.Span) *telemetry.HTTPClientInfo 
 
 // extractDatabaseInfoFromPdata extracts database information from a pdata span
 func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
-	system := getPdataStringAttribute(span.Attributes(), "db.system")
+	system := dbattrs.System(pdataAttributeGetter(span.Attributes()))
 	if system == "" {
 		return nil
 	}
@@ -112,7 +113,7 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 	idString := "database:" + system + ":" + host + ":" + port + ":" + name
 	hash := hashIDString(idString)
 
-	statement := getPdataStringAttribute(span.Attributes(), "db.statement")
+	statement := dbattrs.Statement(pdataAttributeGetter(span.Attributes()))
 
 	return &telemetry.DatabaseInfo{
 		System:    system,
@@ -325,6 +326,11 @@ func spanStartTimeToHrTime(span ptrace.Span) telemetry.HrTime {
 }
 
 // getPdataStringAttribute gets a string attribute from pdata attributes
+// pdataAttributeGetter adapts span attributes for reading by dbattrs.
+func pdataAttributeGetter(attrs pcommon.Map) dbattrs.Getter {
+	return func(key string) string { return getPdataStringAttribute(attrs, key) }
+}
+
 func getPdataStringAttribute(attrs pcommon.Map, key string) string {
 	if val, ok := attrs.Get(key); ok {
 		return val.AsString()

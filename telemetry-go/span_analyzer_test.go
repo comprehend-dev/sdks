@@ -250,6 +250,31 @@ func TestExtractDatabaseInfo_IndividualAttributes(t *testing.T) {
 	}
 }
 
+func TestExtractDatabaseInfo_CurrentSemconv(t *testing.T) {
+	res := testResource("svc", "", "")
+	tp, cap := newTestTP(res)
+	s := makeSpan(tp, cap, "SELECT", trace.SpanKindClient,
+		attribute.String("db.system.name", "ibm.db2"),
+		attribute.String("db.query.text", "SELECT * FROM orders"),
+		attribute.String("server.address", "db2.host"),
+		attribute.Int64("server.port", 50000),
+		attribute.String("db.namespace", "sales"),
+	)
+	info := ExtractDatabaseInfo(s)
+	if info == nil {
+		t.Fatal("expected non-nil DatabaseInfo")
+	}
+	if info.System != "db2" {
+		t.Errorf("System: got %q, want db2", info.System)
+	}
+	if info.Statement != "SELECT * FROM orders" {
+		t.Errorf("Statement: got %q", info.Statement)
+	}
+	if info.Host != "db2.host" || info.Port != 50000 || info.Name != "sales" {
+		t.Errorf("got host %q, port %d, name %q", info.Host, info.Port, info.Name)
+	}
+}
+
 func TestExtractDatabaseInfo_NoSystem(t *testing.T) {
 	res := testResource("svc", "", "")
 	tp, cap := newTestTP(res)

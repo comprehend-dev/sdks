@@ -9,18 +9,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
-
-// SQL database systems that support SQL queries (sent to server for analysis)
-var sqlDbSystems = map[string]bool{
-	"mysql": true, "postgresql": true, "mssql": true, "oracle": true,
-	"db2": true, "sqlite": true, "hsqldb": true, "h2": true,
-	"informix": true, "cockroachdb": true, "redshift": true,
-	"tidb": true, "trino": true, "greenplum": true, "clickhouse": true,
-}
 
 // Internal structs for tracking observed entities
 
@@ -128,8 +121,7 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		}
 	}
 
-	dbSystem := getStringAttribute(attrs, "db.system")
-	if dbSystem != "" {
+	if dbattrs.System(attributeGetter(attrs)) != "" {
 		p.processDatabaseOperation(currentService, s)
 	}
 
@@ -420,7 +412,7 @@ func (p *Processor) processDatabaseOperation(currentService *observedService, s 
 	p.mu.Unlock()
 
 	// For SQL databases, send raw query to server for analysis
-	if sqlDbSystems[dbInfo.System] && dbInfo.Statement != "" {
+	if dbattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
 		attrs := s.Attributes()
 		duration := spanDurationToHrTime(s)
 		timestamp := spanStartTimeToHrTime(s)
@@ -637,6 +629,11 @@ func getStringAttribute(attrs []attribute.KeyValue, key string) string {
 		}
 	}
 	return ""
+}
+
+// attributeGetter adapts span attributes for reading by dbattrs.
+func attributeGetter(attrs []attribute.KeyValue) dbattrs.Getter {
+	return func(key string) string { return getStringAttribute(attrs, key) }
 }
 
 func getInt64Attribute(attrs []attribute.KeyValue, key string) int64 {

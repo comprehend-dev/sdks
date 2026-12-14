@@ -9,20 +9,13 @@ import (
 	"sync"
 
 	telemetry "github.com/comprehend-dev/sdks/telemetry-go"
+	"github.com/comprehend-dev/sdks/telemetry-go/internal/dbattrs"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
-
-// SQL database systems that support SQL queries (sent to server for analysis)
-var sqlDbSystems = map[string]bool{
-	"mysql": true, "postgresql": true, "mssql": true, "oracle": true,
-	"db2": true, "sqlite": true, "hsqldb": true, "h2": true,
-	"informix": true, "cockroachdb": true, "redshift": true,
-	"tidb": true, "trino": true, "greenplum": true, "clickhouse": true,
-}
 
 // Internal structs for tracking observed entities (same as processor)
 type observedService struct {
@@ -335,8 +328,7 @@ func (e *comprehendExporter) processSpan(span ptrace.Span, resourceAttrs pcommon
 		}
 	}
 
-	dbSystem := getPdataStringAttribute(span.Attributes(), "db.system")
-	if dbSystem != "" {
+	if dbattrs.System(pdataAttributeGetter(span.Attributes())) != "" {
 		e.processDatabaseOperation(currentService, span)
 	}
 
@@ -624,7 +616,7 @@ func (e *comprehendExporter) processDatabaseOperation(currentService *observedSe
 	e.mu.Unlock()
 
 	// For SQL databases, send raw query to server for analysis
-	if sqlDbSystems[dbInfo.System] && dbInfo.Statement != "" {
+	if dbattrs.IsSQL(dbInfo.System) && dbInfo.Statement != "" {
 		attrs := span.Attributes()
 		duration := spanDurationToHrTime(span)
 		timestamp := spanStartTimeToHrTime(span)
