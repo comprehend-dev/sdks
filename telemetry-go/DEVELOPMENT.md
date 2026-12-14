@@ -4,7 +4,7 @@ This guide covers development setup, testing, and release procedures for the tel
 
 ## Prerequisites
 
-- Go 1.23 or later
+- Go 1.24 or later
 - Git
 
 ## Setup
@@ -32,15 +32,20 @@ go test ./...
 telemetry-go/
 ├── go.mod                    # Go module definition
 ├── go.sum                    # Dependency checksums
-├── processor.go              # Main span processor implementation
-├── processor_test.go         # Processor tests
-├── sql_analyzer.go           # SQL query analysis
-├── sql_analyzer_test.go      # SQL analyzer tests (44 test cases)
-├── websocket.go             # WebSocket connection management
-├── websocket_test.go        # WebSocket tests
-├── wire_protocol.go         # Message type definitions
-├── README.md                # User documentation
-└── DEVELOPMENT.md           # This file
+├── sdk.go                    # ComprehendSDK entry point and options
+├── processor.go              # Span processor implementation
+├── span_analyzer.go          # Extraction of HTTP and database details from spans
+├── metrics_exporter.go       # Metrics exporter
+├── websocket.go              # WebSocket connection management
+├── pending.go                # Unacknowledged messages, resent after a reconnect
+├── wire_protocol.go          # Message type definitions
+├── *_test.go                 # Tests
+├── collector/                # OpenTelemetry Collector exporter
+├── examples/                 # Example application using the SDK
+├── test-ot-collector/        # Example custom collector with a sample app
+├── README.md                 # User documentation
+├── DEVELOPMENT.md            # This file
+└── RELEASING.md              # Release instructions
 ```
 
 ## Running Tests
@@ -57,7 +62,7 @@ go test -v ./...
 
 Run specific tests:
 ```bash
-go test -v -run TestSQLAnalyzer ./...
+go test -v -run TestMetricsExporter ./...
 ```
 
 Run tests with coverage:
@@ -98,24 +103,11 @@ go vet ./...
 
 ### Unit Tests
 
-- **SQL Analyzer Tests**: 44 comprehensive test cases covering:
-  - Basic CRUD operations
-  - Complex queries (JOINs, CTEs, subqueries)
-  - Quoted identifiers (all styles)
-  - VALUES and IN clause collapsing
-  - Edge cases and bulk operations
-
-- **Processor Tests**: Tests for:
-  - Processor creation and configuration
-  - Service discovery
-  - Connection string parsing
-  - Hash generation
-  - Table operation extraction
-
-- **WebSocket Tests**: Basic tests for:
-  - Connection management
-  - Message queuing
-  - Graceful shutdown
+- **Processor and span analyzer tests**: service discovery, HTTP and database
+  extraction, connection string parsing, hash generation
+- **Metrics exporter tests**: which runtime and process metrics are forwarded
+- **WebSocket tests**: connection management, message queuing, reconnection
+  and graceful shutdown
 
 ### Integration Testing
 
@@ -129,10 +121,10 @@ For integration testing with a real application:
 
 Enable debug logging:
 ```go
-processor := telemetry.NewProcessor(
+comprehend := telemetry.NewComprehendSDK(
 	"your-org",
 	token,
-	telemetry.WithDebug(),
+	telemetry.WithSDKDebug(),
 )
 ```
 
@@ -144,10 +136,10 @@ logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 	Level: slog.LevelDebug,
 }))
 
-processor := telemetry.NewProcessor(
+comprehend := telemetry.NewComprehendSDK(
 	"your-org",
 	token,
-	telemetry.WithLogger(logger),
+	telemetry.WithSDKLogger(logger),
 )
 ```
 
@@ -183,22 +175,12 @@ go mod tidy
 
 ## Release Process
 
-Since this module is in a subdirectory of a monorepo, use subdirectory-prefixed tags:
+See [RELEASING.md](RELEASING.md) for the step-by-step release instructions.
 
-1. **Version Bump**: Update version references in documentation
-
-2. **Changelog**: Update CHANGELOG.md with release notes
-
-3. **Tag Release** (with subdirectory prefix):
-```bash
-git tag telemetry-go/v1.0.0
-git push origin telemetry-go/v1.0.0
-```
-
-4. **Verify**: Test the module can be imported:
-```bash
-go get github.com/comprehend-dev/sdks/telemetry-go@telemetry-go/v1.0.0
-```
+There is no version number in the source: a release is a git tag, and the SDK
+reports the version it was built at to ingestion, reading it from the Go build
+info. Since this module is in a subdirectory of a monorepo, tags carry a
+subdirectory prefix, such as `telemetry-go/v1.0.1`.
 
 ## Module Publishing
 
@@ -216,7 +198,7 @@ The subdirectory prefix in the tag tells Go which module in the monorepo the ver
 
 ### Tests Failing
 
-- Ensure you're using Go 1.23+
+- Ensure you're using Go 1.24+
 - Run `go mod download` to ensure all dependencies are present
 - Check for conflicts with other installed modules
 

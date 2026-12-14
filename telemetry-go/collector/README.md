@@ -1,6 +1,6 @@
 # comprehend.dev OpenTelemetry Collector Exporter
 
-The comprehend.dev Collector Exporter allows you to send traces from the OpenTelemetry Collector to comprehend.dev for centralized telemetry processing across multiple services.
+The comprehend.dev Collector Exporter allows you to send traces and metrics from the OpenTelemetry Collector to comprehend.dev for centralized telemetry processing across multiple services.
 
 ## Documentation
 
@@ -39,10 +39,14 @@ See [example-config.yaml](./example-config.yaml) for a complete configuration fi
 import comprehendexporter "github.com/comprehend-dev/sdks/telemetry-go/collector"
 
 // In your components() function:
-factories.Exporters[comprehendexporter.TypeStr] = comprehendexporter.NewFactory()
+comprehendType, err := component.NewType(comprehendexporter.TypeStr)
+if err != nil {
+    return factories, err
+}
+factories.Exporters[comprehendType] = comprehendexporter.NewFactory()
 ```
 
-See the [main README](../README.md#building-a-custom-collector) for step-by-step instructions.
+See the [main README](../README.md#option-2-create-new-collector-from-scratch) for step-by-step instructions.
 
 ## Files in this Directory
 

@@ -1,6 +1,6 @@
 # telemetry-go
 
-OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Go application's architecture, performance, and runtime metrics.
+OpenTelemetry integration for [comprehend.dev](https://comprehend.dev/) - automatically capture and analyze your Go application's architecture, performance, and runtime metrics.
 
 ## Table of Contents
 
@@ -62,6 +62,7 @@ import (
     "os"
     "os/signal"
     "syscall"
+    "time"
 
     telemetry "github.com/comprehend-dev/sdks/telemetry-go"
     "go.opentelemetry.io/otel"
@@ -509,18 +510,24 @@ func main() {
 }
 ```
 
-#### Database with sqlx
+#### Database with database/sql
+
+Using [otelsql](https://github.com/XSAM/otelsql) to instrument `database/sql`:
 
 ```go
 import (
-    "go.opentelemetry.io/contrib/instrumentation/database/sql/otelsql"
+    "log"
+
+    "github.com/XSAM/otelsql"
     _ "github.com/lib/pq"
+    semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
 )
 
 func main() {
     // ... OpenTelemetry setup ...
 
-    db, err := otelsql.Open("postgres", "postgres://user:pass@localhost/dbname")
+    db, err := otelsql.Open("postgres", "postgres://user:pass@localhost/dbname",
+        otelsql.WithAttributes(semconv.DBSystemPostgreSQL))
     if err != nil {
         log.Fatal(err)
     }
@@ -530,11 +537,13 @@ func main() {
 }
 ```
 
+Setting `db.system` (here via `semconv.DBSystemPostgreSQL`) lets comprehend.dev identify the database.
+
 ---
 
 ## Requirements
 
-- Go 1.23+
+- Go 1.24+
 - OpenTelemetry SDK for Go
 
 ---
@@ -543,7 +552,7 @@ func main() {
 
 ### Environment Variables
 
-Set your comprehend.dev ingestion token as an environment variable:
+Set your comprehend.dev SDK token as an environment variable:
 
 ```bash
 export COMPREHEND_SDK_TOKEN=your-token-here
@@ -575,7 +584,7 @@ go test -cover ./...
 
 ## Learn More
 
-- Visit [comprehend.dev](https://comprehend.dev) for documentation and to get your ingestion token
+- Visit [comprehend.dev](https://comprehend.dev/) for documentation and to get your SDK token
 - [OpenTelemetry Go Documentation](https://opentelemetry.io/docs/languages/go/)
 - [OpenTelemetry Collector Documentation](https://opentelemetry.io/docs/collector/)
 

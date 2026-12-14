@@ -21,8 +21,8 @@ func NewFactory() exporter.Factory {
 	return exporter.NewFactory(
 		component.MustNewType(TypeStr),
 		createDefaultConfig,
-		exporter.WithTraces(createTracesExporter, component.StabilityLevelBeta),
-		exporter.WithMetrics(createMetricsExporter, component.StabilityLevelBeta),
+		exporter.WithTraces(createTracesExporter, component.StabilityLevelStable),
+		exporter.WithMetrics(createMetricsExporter, component.StabilityLevelStable),
 	)
 }
 
