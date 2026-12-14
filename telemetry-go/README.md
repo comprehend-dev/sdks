@@ -543,22 +543,30 @@ func main() {
 
 #### Database with database/sql
 
-Using [otelsql](https://github.com/XSAM/otelsql) to instrument `database/sql`:
+Using [otelsql](https://github.com/XSAM/otelsql) to instrument `database/sql`. otelsql does not
+identify the database by itself, so give it the database system (`db.system.name`) and name
+(`db.namespace`), and the host and port from the DSN; comprehend.dev identifies each database by
+these.
 
 ```go
 import (
     "log"
+    "os"
 
     "github.com/XSAM/otelsql"
     _ "github.com/lib/pq"
-    semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
+    "go.opentelemetry.io/otel/attribute"
 )
 
 func main() {
     // ... OpenTelemetry setup ...
 
-    db, err := otelsql.Open("postgres", "postgres://user:pass@localhost/dbname",
-        otelsql.WithAttributes(semconv.DBSystemPostgreSQL))
+    dsn := os.Getenv("DATABASE_URL")
+    attrs := append(otelsql.AttributesFromDSN(dsn),
+        attribute.String("db.system.name", "postgresql"),
+        attribute.String("db.namespace", "mydb"),
+    )
+    db, err := otelsql.Open("postgres", dsn, otelsql.WithAttributes(attrs...))
     if err != nil {
         log.Fatal(err)
     }
@@ -568,7 +576,7 @@ func main() {
 }
 ```
 
-Setting `db.system` (here via `semconv.DBSystemPostgreSQL`) lets comprehend.dev identify the database.
+Current otelsql releases need Go 1.25.
 
 ---
 
