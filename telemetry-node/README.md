@@ -1,6 +1,6 @@
 # @comprehend/telemetry-node
 
-OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Node.js application's architecture, performance, and runtime metrics.
+OpenTelemetry integration for [comprehend.dev](https://comprehend.dev/) - automatically capture and analyze your Node.js application's architecture, performance, and runtime metrics.
 
 ## Installation
 
@@ -22,7 +22,7 @@ npm install @comprehend/telemetry-node @opentelemetry/sdk-node @opentelemetry/sd
 import { ComprehendSDK } from '@comprehend/telemetry-node';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
-import { Resource } from '@opentelemetry/resources';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 
 const comprehend = new ComprehendSDK({
@@ -32,10 +32,10 @@ const comprehend = new ComprehendSDK({
 });
 
 const sdk = new NodeSDK({
-    resource: new Resource({
+    resource: resourceFromAttributes({
         'service.name': 'my-node-service',
         'service.namespace': 'production',
-        'deployment.environment': 'prod'
+        'deployment.environment.name': 'prod'
     }),
     spanProcessors: [comprehend.getSpanProcessor()],
     metricReader: new PeriodicExportingMetricReader({
@@ -199,7 +199,7 @@ This integration automatically captures:
 
 ## Requirements
 
-- Node.js 14+
+- Node.js 18.19+ or 20.6+ (as required by the OpenTelemetry JS SDK 2.x)
 - OpenTelemetry SDK (peer dependencies: `@opentelemetry/api`, `@opentelemetry/sdk-trace-base`, `@opentelemetry/sdk-metrics`)
 
 ## Framework Support
@@ -220,7 +220,7 @@ Works with any Node.js framework that supports OpenTelemetry auto-instrumentatio
 
 ## Learn More
 
-- Visit [comprehend.dev](https://comprehend.dev) for documentation and to get your ingestion token
+- Visit [comprehend.dev](https://comprehend.dev/) for documentation and to get your SDK token
 - [OpenTelemetry JavaScript Documentation](https://opentelemetry.io/docs/languages/js/)
 
 ## Development

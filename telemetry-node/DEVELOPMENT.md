@@ -25,7 +25,7 @@ Follow these steps to release a new version:
 Edit `package.json` and update the version:
 ```json
 {
-  "version": "0.1.4"
+  "version": "1.0.1"
 }
 ```
 
@@ -58,9 +58,10 @@ npm install @comprehend/telemetry-node@NEW_VERSION
 ```
 
 ### Version Strategy
-- **Patch** (0.1.0 → 0.1.1): Bug fixes, small improvements
-- **Minor** (0.1.0 → 0.2.0): New features, backward compatible
-- **Major** (0.1.0 → 1.0.0): Breaking changes
+This package follows [semantic versioning](https://semver.org/):
+- **Patch** (1.0.0 → 1.0.1): Bug fixes, small improvements
+- **Minor** (1.0.0 → 1.1.0): New features, backward compatible
+- **Major** (1.0.0 → 2.0.0): Breaking changes
 
 ### Prerequisites for Release
 - npm account with publish access to @comprehend scope
