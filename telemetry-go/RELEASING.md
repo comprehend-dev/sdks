@@ -29,6 +29,8 @@ git push origin telemetry-go/v1.0.1
 
 ### 3. Verify Release
 
+The tag carries the `telemetry-go/` prefix, but the module version does not: request `v1.0.1`, not `telemetry-go/v1.0.1`.
+
 Test that the module can be fetched:
 
 ```bash
@@ -36,14 +38,14 @@ Test that the module can be fetched:
 mkdir /tmp/test-release
 cd /tmp/test-release
 go mod init test
-go get github.com/comprehend-dev/sdks/telemetry-go@telemetry-go/v1.0.1
+go get github.com/comprehend-dev/sdks/telemetry-go@v1.0.1
 ```
 
 ### 4. Check Documentation
 
 Within a few minutes, documentation should appear at:
 ```
-https://pkg.go.dev/github.com/comprehend-dev/sdks/telemetry-go@telemetry-go/v1.0.1
+https://pkg.go.dev/github.com/comprehend-dev/sdks/telemetry-go@v1.0.1
 ```
 
 You can trigger indexing by visiting that URL.
