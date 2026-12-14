@@ -1,6 +1,6 @@
 # comprehend-telemetry
 
-OpenTelemetry integration for [comprehend.dev](https://comprehend.dev) - automatically capture and analyze your Python application's architecture, performance, and runtime metrics.
+OpenTelemetry integration for [comprehend.dev](https://comprehend.dev/) - automatically capture and analyze your Python application's architecture, performance, and runtime metrics.
 
 ## Installation
 
@@ -15,24 +15,27 @@ pip install comprehend-telemetry
 If you don't have OpenTelemetry set up yet, here's a complete setup:
 
 ```bash
-pip install comprehend-telemetry opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp opentelemetry-instrumentation
+pip install comprehend-telemetry opentelemetry-api opentelemetry-sdk opentelemetry-instrumentation
+# Install instrumentation for the libraries your application uses (Flask, requests, psycopg2, ...)
+opentelemetry-bootstrap -a install
 ```
 
 ```python
+import atexit
 import os
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.instrumentation.auto_instrumentation import sitecustomize
+from opentelemetry.instrumentation.auto_instrumentation import initialize
 from comprehend_telemetry import ComprehendSDK
 
 # Set up OpenTelemetry with your service information
 resource = Resource.create({
     "service.name": "my-python-service",
     "service.namespace": "production",
-    "deployment.environment": "prod"
+    "deployment.environment.name": "prod"
 })
 
 comprehend = ComprehendSDK(
@@ -41,10 +44,8 @@ comprehend = ComprehendSDK(
     debug=True  # Optional: enable debug logging (or pass a custom logger function)
 )
 
-tracer_provider = TracerProvider(
-    resource=resource,
-    active_span_processor=comprehend.get_span_processor(),
-)
+tracer_provider = TracerProvider(resource=resource)
+tracer_provider.add_span_processor(comprehend.get_span_processor())
 trace.set_tracer_provider(tracer_provider)
 
 meter_provider = MeterProvider(
@@ -56,6 +57,18 @@ meter_provider = MeterProvider(
         )
     ],
 )
+metrics.set_meter_provider(meter_provider)
+
+# Activate the installed instrumentation, once the providers are set
+initialize()
+
+# Graceful shutdown
+def shutdown():
+    comprehend.shutdown()
+    meter_provider.shutdown()
+    tracer_provider.shutdown()
+
+atexit.register(shutdown)
 ```
 
 ### Adding to existing OpenTelemetry setup
@@ -74,12 +87,20 @@ comprehend = ComprehendSDK(
 # Add to your existing tracer provider:
 tracer_provider.add_span_processor(comprehend.get_span_processor())
 
-# Add metrics reader to your meter provider:
+# Add a metric reader for comprehend.dev; a MeterProvider takes its readers
+# when it is created, so include it in your existing metric_readers list:
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
 metric_reader = PeriodicExportingMetricReader(
     comprehend.get_metrics_exporter(),
     export_interval_millis=15000,
+)
+meter_provider = MeterProvider(
+    resource=resource,
+    metric_readers=[
+        # ... your existing readers
+        metric_reader,
+    ],
 )
 ```
 
@@ -194,7 +215,7 @@ Works with any Python framework that supports OpenTelemetry auto-instrumentation
 
 ## Learn More
 
-- Visit [comprehend.dev](https://comprehend.dev) for documentation and to get your ingestion token
+- Visit [comprehend.dev](https://comprehend.dev/) for documentation and to get your SDK token
 - [OpenTelemetry Python Documentation](https://opentelemetry-python.readthedocs.io/)
 
 ## Development

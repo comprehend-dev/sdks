@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comprehend-telemetry"
-version = "0.3.0"
+version = "1.0.0"
 description = "Integration of comprehend.dev with OpenTelemetry in Python"
 readme = "README.md"
 license = {text = "LicenseRef-Proprietary-Audit"}
@@ -12,7 +12,7 @@ authors = [
     {name = "comprehend.dev AB"}
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.8",
@@ -27,6 +27,9 @@ dependencies = [
     "opentelemetry-sdk>=1.27.0",
     "websocket-client>=1.8.0",
 ]
+
+[project.urls]
+Homepage = "https://comprehend.dev/"
 
 [project.optional-dependencies]
 dev = [

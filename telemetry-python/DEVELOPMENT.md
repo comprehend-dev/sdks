@@ -27,13 +27,18 @@ Follow these steps to release a new version:
 Edit `pyproject.toml` and update the version:
 ```toml
 [project]
-version = "0.2.0"  # increment as needed
+version = "1.0.1"  # increment as needed
 ```
 
+This is the only place to change it: `__version__`, and the version the SDK
+reports to ingestion, are read from the installed package's metadata.
+
 ### 2. Run Tests
-Ensure all tests pass:
+Reinstall the package, so its metadata has the new version, then ensure all
+tests pass:
 ```bash
 source venv/bin/activate
+pip install -e ".[dev]"
 PYTHONPATH=src pytest
 ```
 
@@ -65,9 +70,10 @@ pip install comprehend-telemetry==NEW_VERSION
 ```
 
 ### Version Strategy
-- **Patch** (0.1.0 → 0.1.1): Bug fixes, small improvements
-- **Minor** (0.1.0 → 0.2.0): New features, backward compatible
-- **Major** (0.1.0 → 1.0.0): Breaking changes
+This package follows [semantic versioning](https://semver.org/):
+- **Patch** (1.0.0 → 1.0.1): Bug fixes, small improvements
+- **Minor** (1.0.0 → 1.1.0): New features, backward compatible
+- **Major** (1.0.0 → 2.0.0): Breaking changes
 
 ### Prerequisites for Release
 - PyPI account with API token configured in `~/.pypirc`
