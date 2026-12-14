@@ -317,12 +317,12 @@ func (e *comprehendExporter) processSpan(span ptrace.Span, resourceAttrs pcommon
 
 	if span.Kind() == ptrace.SpanKindServer {
 		httpRoute := getPdataStringAttribute(span.Attributes(), "http.route")
-		httpMethod := getPdataStringAttribute(span.Attributes(), "http.method")
+		httpMethod := otelattrs.HTTPRequestMethod.String(pdataAttributeGetter(span.Attributes()))
 		if httpRoute != "" && httpMethod != "" {
 			e.processHTTPRoute(currentService, httpRoute, httpMethod, span)
 		}
 	} else if span.Kind() == ptrace.SpanKindClient {
-		httpURL := getPdataStringAttribute(span.Attributes(), "http.url")
+		httpURL := otelattrs.URLFull.String(pdataAttributeGetter(span.Attributes()))
 		if httpURL != "" {
 			e.processHttpRequest(currentService, httpURL, span)
 		}
@@ -517,7 +517,7 @@ func (e *comprehendExporter) processHttpRequest(currentService *observedService,
 
 	attrs := span.Attributes()
 	path := extractHTTPPathFromPdata(attrs)
-	method := getPdataStringAttribute(attrs, "http.method")
+	method := otelattrs.HTTPRequestMethod.String(pdataAttributeGetter(attrs))
 	if method == "" {
 		return
 	}

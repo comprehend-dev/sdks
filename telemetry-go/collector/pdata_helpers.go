@@ -37,7 +37,7 @@ func extractServiceInfoFromPdata(resourceAttrs pcommon.Map) *telemetry.ServiceIn
 
 // extractHTTPClientInfoFromPdata extracts HTTP client information from a pdata span
 func extractHTTPClientInfoFromPdata(span ptrace.Span) *telemetry.HTTPClientInfo {
-	urlStr := getPdataStringAttribute(span.Attributes(), "http.url")
+	urlStr := otelattrs.URLFull.String(pdataAttributeGetter(span.Attributes()))
 	if urlStr == "" {
 		return nil
 	}
@@ -128,14 +128,14 @@ func extractDatabaseInfoFromPdata(span ptrace.Span) *telemetry.DatabaseInfo {
 
 // extractHTTPPathFromPdata extracts the HTTP path from pdata span attributes
 func extractHTTPPathFromPdata(attrs pcommon.Map) string {
-	if target := getPdataStringAttributeFromMap(attrs, "http.target"); target != "" {
+	if target := otelattrs.URLPath.String(pdataAttributeGetter(attrs)); target != "" {
 		if parsed, err := url.Parse(target); err == nil {
 			return parsed.Path
 		}
 		return target
 	}
 
-	if urlStr := getPdataStringAttributeFromMap(attrs, "http.url"); urlStr != "" {
+	if urlStr := otelattrs.URLFull.String(pdataAttributeGetter(attrs)); urlStr != "" {
 		if parsed, err := url.Parse(urlStr); err == nil {
 			return parsed.Path
 		}
@@ -149,7 +149,7 @@ func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash, traceID, 
 	attrs := span.Attributes()
 	path := extractHTTPPathFromPdata(attrs)
 
-	status := int(getPdataInt64Attribute(attrs, "http.status_code"))
+	status := int(otelattrs.HTTPResponseStatusCode.Int(pdataAttributeIntGetter(attrs)))
 	if status == 0 {
 		status = 200
 	}
@@ -168,16 +168,16 @@ func createHTTPServerObservationFromPdata(span ptrace.Span, routeHash, traceID, 
 		Duration:  duration,
 	}
 
-	if httpVersion := getPdataStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+	if httpVersion := otelattrs.NetworkProtocolVersion.String(pdataAttributeGetter(attrs)); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
-	if userAgent := getPdataStringAttribute(attrs, "http.user_agent"); userAgent != "" {
+	if userAgent := otelattrs.UserAgentOriginal.String(pdataAttributeGetter(attrs)); userAgent != "" {
 		obs.UserAgent = &userAgent
 	}
-	if reqBytes := getPdataInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+	if reqBytes := otelattrs.HTTPRequestBodySize.Int(pdataAttributeIntGetter(attrs)); reqBytes > 0 {
 		obs.RequestBytes = &reqBytes
 	}
-	if respBytes := getPdataInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+	if respBytes := otelattrs.HTTPResponseBodySize.Int(pdataAttributeIntGetter(attrs)); respBytes > 0 {
 		obs.ResponseBytes = &respBytes
 	}
 
@@ -212,17 +212,17 @@ func createHTTPClientObservationFromPdata(span ptrace.Span, requestHash, path, m
 		Duration:  duration,
 	}
 
-	if status := getPdataInt64Attribute(attrs, "http.status_code"); status > 0 {
+	if status := otelattrs.HTTPResponseStatusCode.Int(pdataAttributeIntGetter(attrs)); status > 0 {
 		statusInt := int(status)
 		obs.Status = &statusInt
 	}
-	if httpVersion := getPdataStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+	if httpVersion := otelattrs.NetworkProtocolVersion.String(pdataAttributeGetter(attrs)); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
-	if reqBytes := getPdataInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+	if reqBytes := otelattrs.HTTPRequestBodySize.Int(pdataAttributeIntGetter(attrs)); reqBytes > 0 {
 		obs.RequestBytes = &reqBytes
 	}
-	if respBytes := getPdataInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+	if respBytes := otelattrs.HTTPResponseBodySize.Int(pdataAttributeIntGetter(attrs)); respBytes > 0 {
 		obs.ResponseBytes = &respBytes
 	}
 
@@ -329,6 +329,11 @@ func spanStartTimeToHrTime(span ptrace.Span) telemetry.HrTime {
 // pdataAttributeGetter adapts span attributes for reading by otelattrs.
 func pdataAttributeGetter(attrs pcommon.Map) otelattrs.Getter {
 	return func(key string) string { return getPdataStringAttribute(attrs, key) }
+}
+
+// pdataAttributeIntGetter adapts span attributes for reading integers by otelattrs.
+func pdataAttributeIntGetter(attrs pcommon.Map) otelattrs.IntGetter {
+	return func(key string) int64 { return getPdataInt64Attribute(attrs, key) }
 }
 
 func getPdataStringAttribute(attrs pcommon.Map, key string) string {

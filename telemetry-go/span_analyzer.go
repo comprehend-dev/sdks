@@ -81,7 +81,7 @@ func ExtractHTTPRouteInfo(s sdktrace.ReadOnlySpan, serviceHash string) *HTTPRout
 	attrs := s.Attributes()
 
 	route := getStringAttribute(attrs, "http.route")
-	method := getStringAttribute(attrs, "http.method")
+	method := otelattrs.HTTPRequestMethod.String(attributeGetter(attrs))
 
 	if route == "" || method == "" {
 		return nil
@@ -100,7 +100,7 @@ func ExtractHTTPRouteInfo(s sdktrace.ReadOnlySpan, serviceHash string) *HTTPRout
 // ExtractHTTPPath extracts the HTTP path from a span's attributes
 func ExtractHTTPPath(attrs []attribute.KeyValue) string {
 	// Try http.target first
-	if target := getStringAttribute(attrs, "http.target"); target != "" {
+	if target := otelattrs.URLPath.String(attributeGetter(attrs)); target != "" {
 		if parsed, err := url.Parse(target); err == nil {
 			return parsed.Path
 		}
@@ -108,7 +108,7 @@ func ExtractHTTPPath(attrs []attribute.KeyValue) string {
 	}
 
 	// Try http.url
-	if urlStr := getStringAttribute(attrs, "http.url"); urlStr != "" {
+	if urlStr := otelattrs.URLFull.String(attributeGetter(attrs)); urlStr != "" {
 		if parsed, err := url.Parse(urlStr); err == nil {
 			return parsed.Path
 		}
@@ -120,7 +120,7 @@ func ExtractHTTPPath(attrs []attribute.KeyValue) string {
 // ExtractHTTPClientInfo extracts HTTP client information from a client span
 func ExtractHTTPClientInfo(s sdktrace.ReadOnlySpan) *HTTPClientInfo {
 	attrs := s.Attributes()
-	urlStr := getStringAttribute(attrs, "http.url")
+	urlStr := otelattrs.URLFull.String(attributeGetter(attrs))
 	if urlStr == "" {
 		return nil
 	}
@@ -282,7 +282,7 @@ func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash, traceID, sp
 	attrs := s.Attributes()
 	path := ExtractHTTPPath(attrs)
 
-	status := int(getInt64Attribute(attrs, "http.status_code"))
+	status := int(otelattrs.HTTPResponseStatusCode.Int(attributeIntGetter(attrs)))
 	if status == 0 {
 		status = 200
 	}
@@ -301,16 +301,16 @@ func CreateHTTPServerObservation(s sdktrace.ReadOnlySpan, routeHash, traceID, sp
 		Duration:  duration,
 	}
 
-	if httpVersion := getStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+	if httpVersion := otelattrs.NetworkProtocolVersion.String(attributeGetter(attrs)); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
-	if userAgent := getStringAttribute(attrs, "http.user_agent"); userAgent != "" {
+	if userAgent := otelattrs.UserAgentOriginal.String(attributeGetter(attrs)); userAgent != "" {
 		obs.UserAgent = &userAgent
 	}
-	if reqBytes := getInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+	if reqBytes := otelattrs.HTTPRequestBodySize.Int(attributeIntGetter(attrs)); reqBytes > 0 {
 		obs.RequestBytes = &reqBytes
 	}
-	if respBytes := getInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+	if respBytes := otelattrs.HTTPResponseBodySize.Int(attributeIntGetter(attrs)); respBytes > 0 {
 		obs.ResponseBytes = &respBytes
 	}
 
@@ -345,17 +345,17 @@ func CreateHTTPClientObservation(s sdktrace.ReadOnlySpan, requestHash, path, met
 		Duration:  duration,
 	}
 
-	if status := getInt64Attribute(attrs, "http.status_code"); status > 0 {
+	if status := otelattrs.HTTPResponseStatusCode.Int(attributeIntGetter(attrs)); status > 0 {
 		statusInt := int(status)
 		obs.Status = &statusInt
 	}
-	if httpVersion := getStringAttribute(attrs, "http.flavor"); httpVersion != "" {
+	if httpVersion := otelattrs.NetworkProtocolVersion.String(attributeGetter(attrs)); httpVersion != "" {
 		obs.HttpVersion = &httpVersion
 	}
-	if reqBytes := getInt64Attribute(attrs, "http.request_content_length"); reqBytes > 0 {
+	if reqBytes := otelattrs.HTTPRequestBodySize.Int(attributeIntGetter(attrs)); reqBytes > 0 {
 		obs.RequestBytes = &reqBytes
 	}
-	if respBytes := getInt64Attribute(attrs, "http.response_content_length"); respBytes > 0 {
+	if respBytes := otelattrs.HTTPResponseBodySize.Int(attributeIntGetter(attrs)); respBytes > 0 {
 		obs.ResponseBytes = &respBytes
 	}
 

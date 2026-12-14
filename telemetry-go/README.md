@@ -488,6 +488,37 @@ Works with any framework that supports OpenTelemetry instrumentation:
 
 ### Examples
 
+#### net/http
+
+Wrap each route's handler with `otelhttp`, rather than the whole `ServeMux`, so that spans carry the
+route (`http.route`): `otelhttp` reads it from the request's pattern, which the mux sets only once it
+has matched a route. Wrap outgoing requests' transport to capture calls to other services.
+
+```go
+import (
+    "net/http"
+
+    "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+)
+
+func main() {
+    // ... OpenTelemetry setup ...
+
+    mux := http.NewServeMux()
+    mux.Handle("GET /users/{id}", otelhttp.NewHandler(http.HandlerFunc(getUser), "GET /users/{id}"))
+
+    // Outgoing requests
+    client := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
+    _ = client
+
+    http.ListenAndServe(":8080", mux)
+}
+
+func getUser(w http.ResponseWriter, r *http.Request) {
+    // Your handler code
+}
+```
+
 #### Gin Web Framework
 
 ```go

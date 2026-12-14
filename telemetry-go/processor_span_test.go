@@ -239,6 +239,83 @@ func TestProcessorHTTPClient(t *testing.T) {
 	}
 }
 
+// The attributes current instrumentation, such as otelhttp, emits under the stable HTTP conventions.
+func TestProcessorHTTPRoute_CurrentSemconv(t *testing.T) {
+	env := newTestEnv("svc", "", "")
+	defer env.close()
+
+	makeSpan(env.tp, env.cap, "GET /users/{id}", trace.SpanKindServer,
+		attribute.String("http.route", "/users/{id}"),
+		attribute.String("http.request.method", "GET"),
+		attribute.Int64("http.response.status_code", 200),
+		attribute.String("url.path", "/users/42"),
+		attribute.String("network.protocol.version", "1.1"),
+		attribute.String("user_agent.original", "test-agent"),
+		attribute.Int64("http.request.body.size", 12),
+		attribute.Int64("http.response.body.size", 34),
+	)
+	drainMessages()
+
+	svcHash := hashIDString("service:svc::")
+	routeHash := hashIDString("http-route:" + svcHash + ":GET:/users/{id}")
+	if getObservedEntity(env.conn, routeHash) == nil {
+		t.Fatal("expected NewObservedHttpRouteMessage")
+	}
+	obs := firstObservation(env.conn)
+	if obs == nil || len(obs.Observations) == 0 {
+		t.Fatal("expected observation in message")
+	}
+	serverObs := obs.Observations[0].(*HttpServerObservation)
+	if serverObs.Path != "/users/42" || serverObs.Status != 200 {
+		t.Errorf("got path %q, status %d", serverObs.Path, serverObs.Status)
+	}
+	if serverObs.HttpVersion == nil || *serverObs.HttpVersion != "1.1" {
+		t.Errorf("HttpVersion: got %v", serverObs.HttpVersion)
+	}
+	if serverObs.UserAgent == nil || *serverObs.UserAgent != "test-agent" {
+		t.Errorf("UserAgent: got %v", serverObs.UserAgent)
+	}
+	if serverObs.RequestBytes == nil || *serverObs.RequestBytes != 12 || serverObs.ResponseBytes == nil || *serverObs.ResponseBytes != 34 {
+		t.Errorf("got request bytes %v, response bytes %v", serverObs.RequestBytes, serverObs.ResponseBytes)
+	}
+}
+
+func TestProcessorHTTPClient_CurrentSemconv(t *testing.T) {
+	env := newTestEnv("svc", "", "")
+	defer env.close()
+
+	makeSpan(env.tp, env.cap, "HTTP GET", trace.SpanKindClient,
+		attribute.String("url.full", "https://api.example.com/data?page=2"),
+		attribute.String("http.request.method", "GET"),
+		attribute.Int64("http.response.status_code", 503),
+		attribute.String("network.protocol.version", "2"),
+	)
+	drainMessages()
+
+	svcHash := hashIDString("service:svc::")
+	httpSvcHash := hashIDString("http-service:https:api.example.com:443")
+	if getObservedEntity(env.conn, httpSvcHash) == nil {
+		t.Error("expected NewObservedHttpServiceMessage")
+	}
+	if getObservedEntity(env.conn, hashIDString("http-request:"+svcHash+":"+httpSvcHash)) == nil {
+		t.Error("expected NewObservedHttpRequestMessage")
+	}
+	obs := firstObservation(env.conn)
+	if obs == nil || len(obs.Observations) == 0 {
+		t.Fatal("expected HTTP client observation")
+	}
+	clientObs := obs.Observations[0].(*HttpClientObservation)
+	if clientObs.Method != "GET" || clientObs.Path != "/data" {
+		t.Errorf("got method %q, path %q", clientObs.Method, clientObs.Path)
+	}
+	if clientObs.Status == nil || *clientObs.Status != 503 {
+		t.Errorf("Status: got %v", clientObs.Status)
+	}
+	if clientObs.HttpVersion == nil || *clientObs.HttpVersion != "2" {
+		t.Errorf("HttpVersion: got %v", clientObs.HttpVersion)
+	}
+}
+
 // --- Database processing ---
 
 func TestProcessorDatabase_SQL_SendsQueryMessage(t *testing.T) {

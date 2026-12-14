@@ -82,3 +82,27 @@ func TestDeploymentEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestRenamed(t *testing.T) {
+	strs := func(attrs map[string]string) Getter { return func(key string) string { return attrs[key] } }
+	ints := func(attrs map[string]int64) IntGetter { return func(key string) int64 { return attrs[key] } }
+
+	if got := HTTPRequestMethod.String(strs(map[string]string{"http.method": "GET"})); got != "GET" {
+		t.Errorf("older name: got %q", got)
+	}
+	if got := HTTPRequestMethod.String(strs(map[string]string{"http.request.method": "POST"})); got != "POST" {
+		t.Errorf("current name: got %q", got)
+	}
+	if got := HTTPRequestMethod.String(strs(map[string]string{"http.request.method": "POST", "http.method": "GET"})); got != "POST" {
+		t.Errorf("current name preferred: got %q", got)
+	}
+	if got := HTTPResponseStatusCode.Int(ints(map[string]int64{"http.status_code": 404})); got != 404 {
+		t.Errorf("older name: got %d", got)
+	}
+	if got := HTTPResponseStatusCode.Int(ints(map[string]int64{"http.response.status_code": 200, "http.status_code": 404})); got != 200 {
+		t.Errorf("current name preferred: got %d", got)
+	}
+	if got := URLFull.String(strs(map[string]string{})); got != "" {
+		t.Errorf("absent: got %q", got)
+	}
+}

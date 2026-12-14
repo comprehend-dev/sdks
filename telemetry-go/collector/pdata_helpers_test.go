@@ -92,3 +92,46 @@ func TestServiceIdentityFromPdata_CurrentSemconvEnvironment(t *testing.T) {
 		t.Error("expected metrics to be attributed to the same service as spans")
 	}
 }
+
+func httpSpan(kind ptrace.SpanKind, attrs map[string]any) ptrace.Span {
+	span := dbSpan(attrs)
+	span.SetKind(kind)
+	return span
+}
+
+func TestHTTPFromPdata_CurrentSemconv(t *testing.T) {
+	server := httpSpan(ptrace.SpanKindServer, map[string]any{
+		"http.route":                "/users/{id}",
+		"http.request.method":       "GET",
+		"http.response.status_code": int64(200),
+		"url.path":                  "/users/42",
+		"network.protocol.version":  "1.1",
+		"user_agent.original":       "test-agent",
+		"http.request.body.size":    int64(12),
+		"http.response.body.size":   int64(34),
+	})
+	obs := createHTTPServerObservationFromPdata(server, "route", "trace", "span")
+	if obs.Path != "/users/42" || obs.Status != 200 {
+		t.Errorf("got path %q, status %d", obs.Path, obs.Status)
+	}
+	if obs.HttpVersion == nil || *obs.HttpVersion != "1.1" || obs.UserAgent == nil || *obs.UserAgent != "test-agent" {
+		t.Errorf("got version %v, user agent %v", obs.HttpVersion, obs.UserAgent)
+	}
+	if obs.RequestBytes == nil || *obs.RequestBytes != 12 || obs.ResponseBytes == nil || *obs.ResponseBytes != 34 {
+		t.Errorf("got request bytes %v, response bytes %v", obs.RequestBytes, obs.ResponseBytes)
+	}
+
+	client := httpSpan(ptrace.SpanKindClient, map[string]any{
+		"url.full":                  "https://api.example.com:8443/data",
+		"http.request.method":       "POST",
+		"http.response.status_code": int64(201),
+	})
+	info := extractHTTPClientInfoFromPdata(client)
+	if info == nil || info.Host != "api.example.com" || info.Port != 8443 {
+		t.Fatalf("got %+v", info)
+	}
+	clientObs := createHTTPClientObservationFromPdata(client, "req", "/data", "POST", "trace", "span")
+	if clientObs.Status == nil || *clientObs.Status != 201 {
+		t.Errorf("Status: got %v", clientObs.Status)
+	}
+}

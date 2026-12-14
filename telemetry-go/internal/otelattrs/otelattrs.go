@@ -65,3 +65,41 @@ func DeploymentEnvironment(get Getter) string {
 	}
 	return get("deployment.environment")
 }
+
+// Renamed is an attribute that the current conventions renamed: Current is
+// read first, then Older, which instrumentation that predates the rename
+// still emits.
+type Renamed struct {
+	Current, Older string
+}
+
+// HTTP attributes renamed by the stable HTTP semantic conventions.
+var (
+	HTTPRequestMethod      = Renamed{"http.request.method", "http.method"}
+	HTTPResponseStatusCode = Renamed{"http.response.status_code", "http.status_code"}
+	URLFull                = Renamed{"url.full", "http.url"}
+	URLPath                = Renamed{"url.path", "http.target"}
+	NetworkProtocolVersion = Renamed{"network.protocol.version", "http.flavor"}
+	UserAgentOriginal      = Renamed{"user_agent.original", "http.user_agent"}
+	HTTPRequestBodySize    = Renamed{"http.request.body.size", "http.request_content_length"}
+	HTTPResponseBodySize   = Renamed{"http.response.body.size", "http.response_content_length"}
+)
+
+// IntGetter returns the integer value of an attribute, or 0 if it is absent.
+type IntGetter func(key string) int64
+
+// String returns the attribute's string value, preferring the current name.
+func (r Renamed) String(get Getter) string {
+	if value := get(r.Current); value != "" {
+		return value
+	}
+	return get(r.Older)
+}
+
+// Int returns the attribute's integer value, preferring the current name.
+func (r Renamed) Int(get IntGetter) int64 {
+	if value := get(r.Current); value != 0 {
+		return value
+	}
+	return get(r.Older)
+}

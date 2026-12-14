@@ -110,12 +110,12 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 
 	if s.SpanKind() == trace.SpanKindServer {
 		httpRoute := getStringAttribute(attrs, "http.route")
-		httpMethod := getStringAttribute(attrs, "http.method")
+		httpMethod := otelattrs.HTTPRequestMethod.String(attributeGetter(attrs))
 		if httpRoute != "" && httpMethod != "" {
 			p.processHTTPRoute(currentService, httpRoute, httpMethod, s)
 		}
 	} else if s.SpanKind() == trace.SpanKindClient {
-		httpURL := getStringAttribute(attrs, "http.url")
+		httpURL := otelattrs.URLFull.String(attributeGetter(attrs))
 		if httpURL != "" {
 			p.processHttpRequest(currentService, httpURL, s)
 		}
@@ -314,7 +314,7 @@ func (p *Processor) processHttpRequest(currentService *observedService, urlStr s
 	if path == "" {
 		path = "/"
 	}
-	method := getStringAttribute(attrs, "http.method")
+	method := otelattrs.HTTPRequestMethod.String(attributeGetter(attrs))
 	if method == "" {
 		return
 	}
@@ -634,6 +634,11 @@ func getStringAttribute(attrs []attribute.KeyValue, key string) string {
 // attributeGetter adapts span attributes for reading by otelattrs.
 func attributeGetter(attrs []attribute.KeyValue) otelattrs.Getter {
 	return func(key string) string { return getStringAttribute(attrs, key) }
+}
+
+// attributeIntGetter adapts span attributes for reading integers by otelattrs.
+func attributeIntGetter(attrs []attribute.KeyValue) otelattrs.IntGetter {
+	return func(key string) int64 { return getInt64Attribute(attrs, key) }
 }
 
 func getInt64Attribute(attrs []attribute.KeyValue, key string) int64 {
