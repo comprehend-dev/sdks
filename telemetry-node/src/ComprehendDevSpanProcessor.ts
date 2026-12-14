@@ -29,7 +29,7 @@ import {
     CustomMetricSpecification,
 } from "./wire-protocol";
 import {WebSocketConnection} from "./WebSocketConnection";
-import {getDeploymentEnvironment, toAttributeValue} from "./util";
+import {getDbStatement, getDbSystem, getDeploymentEnvironment, sqlDbSystems, toAttributeValue} from "./util";
 
 interface ObservedService {
     name: string;
@@ -80,11 +80,6 @@ interface ObservedAIAgent {
     hash: string;
     agentName: string;
 }
-
-const sqlDbSystems = new Set([
-    'mysql', 'postgresql', 'mssql', 'oracle', 'db2', 'sqlite', 'hsqldb', 'h2',
-    'informix', 'cockroachdb', 'redshift', 'tidb', 'trino', 'greenplum', 'clickhouse'
-]);
 
 export class ComprehendDevSpanProcessor implements SpanProcessor {
     private readonly connection: WebSocketConnection;
@@ -162,7 +157,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
                 this.processHttpRequest(currentService, httpUrl, span);
             }
         }
-        if (attrs['db.system.name'] ?? attrs['db.system']) {
+        if (getDbSystem(attrs)) {
             this.processDatabaseOperation(currentService, span);
         }
 
@@ -536,7 +531,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
 
     private processDatabaseOperation(currentService: ObservedService, span: ReadableSpan): void {
         const attrs = span.attributes;
-        const system = (attrs['db.system.name'] ?? attrs['db.system']) as string;
+        const system = getDbSystem(attrs) ?? '';
         const rawConnection = attrs['db.connection_string'] as string | undefined;
         const parsed = rawConnection
             ? parseDatabaseConnectionStringRaw(rawConnection)
@@ -592,7 +587,8 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
         }
 
         // For SQL databases, send raw query to server for analysis
-        if (sqlDbSystems.has(system) && (attrs['db.query.text'] ?? attrs['db.statement'])) {
+        const statement = getDbStatement(attrs);
+        if (sqlDbSystems.has(system) && statement) {
             const duration = span.duration;
             const returnedRows = (attrs['db.response.returned_rows'] as number | undefined)
                 ?? (attrs['db.sql.rows'] as number | undefined);
@@ -601,7 +597,7 @@ export class ComprehendDevSpanProcessor implements SpanProcessor {
             const dbQueryMessage: DatabaseQueryMessage = {
                 event: "db-query",
                 seq: this.connection.nextSeq(),
-                query: (attrs['db.query.text'] ?? attrs['db.statement']) as string,
+                query: statement,
                 from: currentService.hash,
                 to: observedDatabase.hash,
                 timestamp: span.startTime,

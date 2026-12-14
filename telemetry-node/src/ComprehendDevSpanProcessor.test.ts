@@ -512,6 +512,32 @@ describe('ComprehendDevSpanProcessor', () => {
             const dbQueryMsg = sentMessages.find(m => m.event === 'db-query') as DatabaseQueryMessage;
             expect(dbQueryMsg.query).toBe('SELECT 1');
         });
+
+        it('gives a renamed system its older name, keeping the database identity and sending queries', () => {
+            processor.onEnd(createMockSpan({
+                attributes: {
+                    'db.system': 'mssql',
+                    'db.statement': 'SELECT 1',
+                    'server.address': 'sql.example.com',
+                }
+            }));
+            const olderDatabase = sentMessages.find(m => m.type === 'database') as NewObservedDatabaseMessage;
+
+            sentMessages = [];
+            const freshProcessor = new ComprehendDevSpanProcessor(mockConnection);
+            freshProcessor.onEnd(createMockSpan({
+                attributes: {
+                    'db.system.name': 'microsoft.sql_server',
+                    'db.query.text': 'SELECT 1',
+                    'server.address': 'sql.example.com',
+                }
+            }));
+
+            const database = sentMessages.find(m => m.type === 'database') as NewObservedDatabaseMessage;
+            expect(database.system).toBe('mssql');
+            expect(database.hash).toBe(olderDatabase.hash);
+            expect(sentMessages.find(m => m.event === 'db-query')?.query).toBe('SELECT 1');
+        });
     });
 
     describe('Trace Span Reporting', () => {
